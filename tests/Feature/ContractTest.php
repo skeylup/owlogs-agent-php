@@ -105,7 +105,9 @@ it('ships a batch whose shape matches the one recorded in the contract', functio
     $path = CONTRACT_DIR.'/generated/php-agent.json';
 
     if (getenv('OWLOGS_CONTRACT_WRITE') === '1') {
-        file_put_contents($path, json_encode(['logs' => $rows], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)."\n");
+        $json = json_encode(['logs' => $rows], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        // The file is published: keep the paths of this machine out of it.
+        file_put_contents($path, str_replace([dirname(__DIR__, 4), getenv('HOME') ?: dirname(__DIR__, 4)], '/srv/app', $json)."\n");
     }
 
     expect(rowShapes($rows))->toBe(rowShapes(contractFile('generated/php-agent.json')['logs']));
