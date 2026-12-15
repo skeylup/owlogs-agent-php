@@ -35,6 +35,8 @@ jobs:
 
       - name: Install dependencies
         run: |
+          # The matrix tests the versions clients run, advisories or not.
+          composer config policy.advisories.block false
           composer require "laravel/framework:${{ matrix.laravel }}" "orchestra/testbench:${{ matrix.testbench }}" --no-interaction --no-update
           composer update --prefer-dist --no-interaction
 
