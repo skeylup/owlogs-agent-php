@@ -1,0 +1,79 @@
+{
+    "$schema": "https://getcomposer.org/schema.json",
+    "name": "skeylup/owlogs-agent",
+    "description": "Owlogs agent — ship Laravel logs to an Owlogs server for aggregation and viewing.",
+    "type": "library",
+    "keywords": [
+        "laravel",
+        "logging",
+        "logs",
+        "observability",
+        "monolog",
+        "tracing",
+        "octane",
+        "owlogs",
+        "apm"
+    ],
+    "homepage": "https://www.owlogs.com",
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "Skeylup",
+            "email": "hello@owlogs.com",
+            "homepage": "https://www.owlogs.com",
+            "role": "Maintainer"
+        }
+    ],
+    "support": {
+        "issues": "https://github.com/skeylup/owlogs-agent-php/issues",
+        "source": "https://github.com/skeylup/owlogs-agent-php",
+        "docs": "https://github.com/skeylup/owlogs-agent-php#readme"
+    },
+    "require": {
+        "php": "^8.1",
+        "guzzlehttp/guzzle": "^7.5",
+        "illuminate/console": "^8.65|^9.0|^10.0|^11.0|^12.0|^13.0",
+        "illuminate/http": "^8.65|^9.0|^10.0|^11.0|^12.0|^13.0",
+        "illuminate/log": "^8.65|^9.0|^10.0|^11.0|^12.0|^13.0",
+        "illuminate/queue": "^8.65|^9.0|^10.0|^11.0|^12.0|^13.0",
+        "illuminate/support": "^8.65|^9.0|^10.0|^11.0|^12.0|^13.0",
+        "monolog/monolog": "^2.0|^3.0"
+    },
+    "require-dev": {
+        "laravel/pint": "^1.14",
+        "livewire/livewire": "^2.12|^3.0|^4.0",
+        "orchestra/testbench": "^6.0|^7.0|^8.0|^9.0|^10.0|^11.0",
+        "pestphp/pest": "^1.22|^2.0|^3.0|^4.0",
+        "pestphp/pest-plugin-laravel": "^1.4|^2.0|^3.0|^4.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Skeylup\\OwlogsAgent\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Skeylup\\OwlogsAgent\\Tests\\": "tests/",
+            "OwlogsAgentTestFixtures\\": "tests/Fixtures/"
+        }
+    },
+    "scripts": {
+        "test": "vendor/bin/pest",
+        "format": "vendor/bin/pint"
+    },
+    "config": {
+        "sort-packages": true,
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Skeylup\\OwlogsAgent\\OwlogsAgentServiceProvider"
+            ]
+        }
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}

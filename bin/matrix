@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Teste l'agent sur plusieurs combinaisons PHP x Laravel, chacune dans une copie
+# jetable (le dossier de l'agent n'est jamais modifié).
+#
+#   bin/matrix                 toutes les combinaisons
+#   bin/matrix 8 12            seulement Laravel 8 et 12
+#   PHP_ONLY=8.1 bin/matrix    seulement PHP 8.1
+#   LIVEWIRE=2.12.0 bin/matrix 9   force la version de Livewire
+#
+# Les binaires PHP sont cherchés dans $PHP_ROOT/<version>/bin/php (par défaut le
+# dossier de Flock sur macOS), sinon php<version> dans le PATH. Composer :
+# $COMPOSER_PHAR, sinon le phar de Flock, sinon `composer` (version PHP du shim).
+# Les combinaisons sont les mêmes que dans .github/workflows/matrix.yml.
+set -uo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+php_root="${PHP_ROOT:-$HOME/Library/Application Support/Flock/php}"
+composer_phar="${COMPOSER_PHAR:-$HOME/Library/Application Support/Flock/tools/composer.phar}"
+log_dir="${MATRIX_LOG_DIR:-${TMPDIR:-/tmp}/owlogs-agent-matrix}"
+mkdir -p "$log_dir"
+
+# laravel | testbench | pest | pest-plugin-laravel | versions de PHP
+combos=(
+  "8|^6.0|^1.22|^1.4|8.1 8.2"
+  "9|^7.0|^1.22|^1.4|8.1 8.2 8.3"
+  "10|^8.0|^2.0|^2.0|8.1 8.2 8.3 8.4"
+  "11|^9.0|^2.0|^2.0|8.2 8.3 8.4"
+  "12|^10.0|^3.0|^3.0|8.2 8.3 8.4 8.5"
+  "13|^11.0|^4.0|^4.0|8.3 8.4 8.5"
+)
+
+php_bin() {
+  if [ -x "$php_root/$1/bin/php" ]; then echo "$php_root/$1/bin/php"; return; fi
+  command -v "php$1" || true
+}
+
+wanted=" $* "
+results=()
+failed=0
+
+for combo in "${combos[@]}"; do
+  IFS='|' read -r laravel testbench pest pest_laravel versions <<<"$combo"
+  if [ $# -gt 0 ] && [[ "$wanted" != *" $laravel "* ]]; then continue; fi
+  for php in $versions; do
+    if [ -n "${PHP_ONLY:-}" ] && [ "$php" != "$PHP_ONLY" ]; then continue; fi
+    name="php$php-laravel$laravel"
+    bin="$(php_bin "$php")"
+    if [ -z "$bin" ]; then results+=("SKIP  $name (PHP $php introuvable)"); continue; fi
+
+    root="$(mktemp -d)"
+    # Même profondeur que dans le dépôt, pour que les tests retrouvent le contrat
+    # (crates/owlogs-protocol/contract) ; absent d'une copie du paquet publié.
+    work="$root/agents/laravel"
+    mkdir -p "$work"
+    rsync -a --exclude vendor --exclude composer.lock --exclude .phpunit.cache --exclude bin "$here/" "$work/"
+    [ -d "$here/../../crates" ] && ln -s "$(cd "$here/../../crates" && pwd)" "$root/crates"
+    log="$log_dir/$name.log"
+    {
+      cd "$work" || exit 1
+      if [ -f "$composer_phar" ]; then composer=("$bin" "$composer_phar"); else composer=(composer); fi
+      export COMPOSER_NO_INTERACTION=1
+      # Les vieux Laravel tirent des paquets avec des avis de sécurité : sans ça
+      # Composer les écarte et la combinaison ne s'installe pas. Pour un test de
+      # compatibilité seulement ; la copie jetable n'est jamais déployée.
+      "${composer[@]}" config policy.advisories.block false &&
+      # LIVEWIRE=2.12.0 force une version de Livewire (pour tester la plus basse).
+      if [ -n "${LIVEWIRE:-}" ]; then "${composer[@]}" require --dev --no-update "livewire/livewire:$LIVEWIRE"; fi &&
+      "${composer[@]}" require --dev --no-update \
+        "laravel/framework:^$laravel.0" "orchestra/testbench:$testbench" \
+        "pestphp/pest:$pest" "pestphp/pest-plugin-laravel:$pest_laravel" \
+        -W &&
+      "${composer[@]}" update --prefer-dist --no-progress -W &&
+      "$bin" vendor/bin/pest
+    } >"$log" 2>&1
+    code=$?
+    # Pest sort avec un code non nul après le résumé si l'arrêt du processus lève
+    # une erreur : on lit le résumé, pas seulement le code.
+    summary="$(sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E '^\s*Tests:' | tail -1 | xargs)"
+    if [ $code -eq 0 ]; then results+=("OK    $name  $summary"); else results+=("FAIL  $name  ${summary:-voir le journal} (code $code)"); failed=1; fi
+    rm -rf "$root"
+  done
+done
+
+printf '\n%s\n' "${results[@]}"
+echo "Journaux : $log_dir"
+exit $failed
