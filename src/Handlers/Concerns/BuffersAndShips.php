@@ -6,6 +6,7 @@ namespace Skeylup\OwlogsAgent\Handlers\Concerns;
 
 use DateTimeInterface;
 use DateTimeZone;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cache;
 use Skeylup\OwlogsAgent\Compat\ContextShim;
@@ -693,6 +694,11 @@ trait BuffersAndShips
         }
 
         $userContext = $this->transformContext($userContext);
+        $user = $this->loggedInUser($contextData);
+        $userId = $contextData['user_id'] ?? null;
+        if ($userId === null && $user !== null && (config('owlogs.fields.user_id') ?? true)) {
+            $userId = rescue(fn () => $user->getAuthIdentifier(), null, false);
+        }
 
         return [
             'trace_id' => $contextData['trace_id'] ?? null,
@@ -718,7 +724,7 @@ trait BuffersAndShips
             'user_agent' => $this->truncate($contextData['user_agent'] ?? null, 512),
             'request_input' => $contextData['request_input'] ?? null,
 
-            'user_id' => $contextData['user_id'] ?? null,
+            'user_id' => is_int($userId) || is_string($userId) ? $userId : null,
 
             'app_name' => $contextData['app_name'] ?? null,
             'app_env' => $contextData['app_env'] ?? null,
@@ -740,7 +746,7 @@ trait BuffersAndShips
             'job_props' => isset($contextData['job_props']) ? json_encode($contextData['job_props'], self::$jsonFlags) : null,
             'measures' => isset($contextData['measures']) ? $this->encodeMeasures((array) $contextData['measures']) : null,
             'memory_peak_mb' => null,
-            'extra' => $this->buildExtra($extra, $contextData),
+            'extra' => $this->buildExtra($extra, $contextData, $user),
 
             // Number of identical occurrences this row represents. Starts at
             // 1 and grows when the window collapse merges duplicates in;
@@ -771,10 +777,29 @@ trait BuffersAndShips
     }
 
     /**
+     * The user logged in when the record is written, looked up at most once
+     * per record and only when the context lacks its id or its details: an
+     * auth guard that runs after the agent's middleware (GraphQL, Sanctum)
+     * leaves them out of the context.
+     *
+     * @param  array<string, mixed>  $contextData
+     */
+    private function loggedInUser(array $contextData): ?Authenticatable
+    {
+        $needsId = ! isset($contextData['user_id']) && (config('owlogs.fields.user_id') ?? true);
+        $needsDetails = ! (isset($contextData['user_context']) && is_array($contextData['user_context']));
+        if (! $needsId && ! $needsDetails) {
+            return null;
+        }
+
+        return rescue(fn () => auth()->user(), null, false);
+    }
+
+    /**
      * @param  array<string, mixed>  $extra
      * @param  array<string, mixed>  $contextData
      */
-    private function buildExtra(array $extra, array $contextData): ?string
+    private function buildExtra(array $extra, array $contextData, ?Authenticatable $user): ?string
     {
         unset(
             $extra['caller_file'], $extra['caller_line'], $extra['caller_method'],
@@ -795,7 +820,6 @@ trait BuffersAndShips
                 $extra['user_label'] = $contextData['user_label'];
             }
         } else {
-            $user = auth()->user();
             if ($user instanceof HasLogContext) {
                 $extra['user'] = rescue(fn () => $user->toLogContext(), null, false);
                 $extra['user_label'] = rescue(fn () => $user->getLogContextLabel(), null, false);

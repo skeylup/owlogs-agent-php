@@ -1,6 +1,6 @@
 ---
 name: owlogs-mcp
-description: 'ACTIVATE when the user has configured an Owlogs MCP server in their IDE (Claude Code / Cursor / Windsurf / Cline / Codex CLI) and is asking the agent to investigate logs, traces, errors, slow routes, slow queries, N+1, or jobs from their workspace. Triggers on mentions of "owlogs", "the workspace logs", "trace_id", "what broke", "errors today", "slow queries", "n+1", "n plus one", "missing eager load", and on any tool call to `whoami`, `traffic_overview`, `list_recent_errors`, `list_slow_queries`, `list_n_plus_one`, `search_logs_*`, `get_trace*`, `analyze_route_performance`, `summarize_*`, `extract_root_cause`, `build_trace_url`, or any `github_*` MCP tool. Guides the agent to (a) start every session with `whoami`, (b) cascade from cheap aggregations to expensive deep-dives, (c) prefer local Read/Grep over `github_*` code tools, and (d) use the `summarize_*` tools to keep input tokens low. Do NOT activate for in-app chat questions, generic Laravel logging help, or non-Owlogs log shippers.'
+description: 'ACTIVATE when the user has configured an Owlogs MCP server in their IDE (Claude Code / Cursor / Windsurf / Cline / Codex CLI) and is asking the agent to investigate logs, traces, errors, slow routes, slow queries, N+1, or jobs from their workspace. Triggers on mentions of "owlogs", "the workspace logs", "trace_id", "what broke", "errors today", "slow queries", "n+1", "n plus one", "missing eager load", and on any tool call to `who-am-i-tool`, `traffic-overview-tool`, `list-recent-errors-tool`, `list-slow-queries-tool`, `list-n-plus-one-tool`, `list-field-values-tool`, `error-rate-timeseries-tool`, `list-anomalies-tool`, `get-log-context-tool`, `tail-logs-tool`, `compare-periods-tool`, `list-rage-submits-tool`, `list-validation-failures-tool`, `list-not-found-tool`, `search-logs-tool`, `search-logs-*-tool`, `get-trace-*-tool`, `analyze-route-performance-tool`, `summarize-*-tool`, `extract-root-cause-tool`, `build-trace-url-tool`. Guides the agent to (a) start every session with `who-am-i-tool`, (b) cascade from cheap aggregations to expensive deep-dives, (c) prefer local Read/Grep for the code, and (d) use the `summarize-*-tool` tools to keep input tokens low. Do NOT activate for in-app chat questions, generic Laravel logging help, or non-Owlogs log shippers.'
 license: MIT
 metadata:
   author: skeylup
@@ -17,280 +17,369 @@ machine, with **direct access to the local source tree** — leverage that.
 
 The MCP server is workspace-scoped: every tool you see operates on ONE
 workspace's database. The user pinned that workspace by configuring its MCP
-URL in their IDE (`list_workspaces` returns the `mcp_url` of the others).
+URL in their IDE (`list-workspaces-tool` returns the MCP URL of the others).
 
-## Open every session with `whoami`
+All tool names are kebab-case and end with `-tool`, exactly as written below.
 
-The very first MCP call should be `whoami` (no arguments). It returns:
+## Open every session with `who-am-i-tool`
 
-- The active workspace name + slug.
-- Your authenticated user's email + role.
-- Remaining `owlogs` credits + low-balance threshold.
+The very first MCP call should be `who-am-i-tool` (no arguments). It returns
+the workspace slug + name, your user + email + role, the number of logs in
+the last 30 days and whether you have write access. Announce the workspace
+to the human in one short line.
 
-Announce these to the human in one short line. If it reports
-`status=exhausted`, **stop** and tell the user — every subsequent tool call will 402.
+Then, if the workspace receives logs from several apps or environments, call
+`list-environments-tool` to discover the `(app_env, app_url)` couples. Pass
+`app_env` (exact: `production`, `staging`...) and/or `app_url` (substring) to
+the other tools to focus on ONE upstream app instead of mixing them.
+
+## Time windows
+
+Most tools take a `period` (`15m`, `1h`, `6h`, `24h`, `7d`, `30d`, or `all` for
+no lower bound; the default depends on the tool). For an exact window pass
+`from` / `to` (ISO 8601, e.g. `2026-12-13T10:00:00Z`): they **replace**
+`period`. Search and list tools also accept `fields` (return only these
+columns, to save tokens) and, where it makes sense, `sort`.
+
+## Never guess a name: `list-field-values-tool`
+
+Before filtering on a route, a job class, a queue, a channel, a caller file or
+any other field value you are not sure about, call
+`list-field-values-tool(field)`. `field` is one of `route_name`, `job_class`,
+`queue_name`, `channel`, `origin`, `app_env`, `app_url`, `http_method`,
+`git_sha`, `caller_file`, `level_name`, `uri`, `connection_name`. It returns the
+distinct values with their count and last sighting; narrow it with `contains`.
+Then use the exact value in `search-logs-by-field-tool`,
+`search-logs-advanced-tool`, `analyze-route-performance-tool`...
 
 ## Investigation cascade — cheap → expensive
 
 Pick the cheapest tool that can answer the question. Escalate only when the
 cheaper one came back empty or ambiguous.
 
-1. **Bird's-eye / "is everything ok?"** → `traffic_overview` (single call:
-   totals, errors, top routes/jobs, deploys, open issues).
-2. **"Top errors / what's broken right now?"** → `list_issues` (pre-deduped
-   exceptions / N+1s / slow queries) or `list_recent_errors`.
-2bis. **"What slow queries should I fix?"** → `list_slow_queries` (NOT
-   `list_issues` — the dedicated tool surfaces SQL, latest duration,
-   caller, connection at the top level + sort by `duration` to rank by
-   slowest known instance). Default sort = `occurrences` to find the
-   most-fired offender; switch to `sort: "duration"` for the slowest
-   single instance, or pass `min_duration_ms: 500` to focus on the
-   really nasty ones.
-2ter. **"Where are my N+1 queries?"** → `list_n_plus_one` (same idea —
-   surfaces SQL pattern, caller, and the `latest_duplicate_count`
-   = how many copies of the same query fired in ONE request). Sort by
-   `duplicate_count` to rank by per-request severity, or by
-   `occurrences` to find the most-fired N+1 across the workspace.
-2quater. **"Which files / methods break the most?"** → `top_errored_symbols`
-   ranks `caller_file` / `caller_method` / `caller_line` by error
-   occurrence count over the window, with affected user / distinct trace
-   counts and a sample trace_id. Pass `group_by: "file"` for a coarse
-   leaderboard, `"method"` (default) for the sweet spot, `"line"` to
-   pinpoint specific call sites in big files. Filter to a directory with
-   `path_contains: "app/Http/Controllers"`. The natural follow-up: open
-   the symbol locally and `get_trace_markdown(sample_trace_id)` to fix.
-3. **Targeted exact match** (a route, a user_id, a job class, a `trace_id`)
-   → `search_logs_by_field`.
-4. **Composable filters across columns** (level + route + time + free-text
-   substring inside `caller_file/caller_method/stacktrace/message`)
-   → `search_logs_advanced` with `mentions: '<basename>'`.
-5. **Value lives in JSON** (Stripe `request_input.data.object.id`,
-   `context.order_id`, `extra.user.email`) → `search_logs_by_json`.
-6. **Open-ended question / fuzzy / NL** ("checkout felt slow",
-   "intermittent SSL error", "anything weird about this queue lately?")
-   → **`search_logs_hybrid`** is the right default. It runs lexical +
-   semantic in parallel, fuses both rankings via Reciprocal Rank Fusion,
-   and reranks with a cross-encoder (Cohere). Catches BOTH exact
-   identifiers (a stripe id buried in the message) AND meaning. Returns
-   `score` + `source` (lexical / semantic / both / reranked) for each hit.
+1. **Bird's-eye / "is everything ok?"** → `traffic-overview-tool` (single
+   call: totals, errors, origins, top routes/jobs, error rate, deploys).
+2. **"What's broken right now?"** → `list-recent-errors-tool` (one row per
+   trace) or `top-errored-symbols-tool` (errors grouped by caller).
+3. **"What slow queries should I fix?"** → `list-slow-queries-tool`
+   (grouped by SQL, with slowest duration and caller). Default
+   `sort: "occurrences"`; use `sort: "duration"` for the slowest single
+   instance, or `min_duration_ms: 500` to focus on the nasty ones.
+4. **"Where are my N+1 queries?"** → `list-n-plus-one-tool` (grouped by SQL
+   and caller, with the highest repeat count). `sort: "duplicate_count"`
+   ranks by per-request severity, `min_duplicate_count` filters noise.
+5. **"Which files / methods break the most?"** → `top-errored-symbols-tool`
+   ranks `caller_file` / `caller_method` / `caller_line` by error count,
+   with affected users, distinct traces and a sample trace_id. `group_by`:
+   `"file"` (coarse), `"method"` (default), `"line"` (call sites).
+   Filter a directory with `path_contains: "app/Http/Controllers"`. Natural
+   follow-up: open the symbol locally and `get-trace-markdown-tool` on the
+   sample trace to fix it.
+6. **Failing jobs** → `list-failing-jobs-tool` (jobs logged at ERROR+ or
+   retried; `min_attempt`, `queue_name`).
+7. **Targeted exact match** (a route, a user_id, a job class, a trace_id,
+   an ip, a uri) → `search-logs-by-field-tool` (`field` + `value`).
+8. **Composable filters across columns** (levels + route + origin +
+   duration + free-text inside `caller_file/caller_method/stacktrace/message`)
+   → `search-logs-advanced-tool`, e.g. with `mentions: '<basename>'`.
+9. **Value lives in JSON** (Stripe `data.object.id`, `order_id`,
+   `user.email`) → `search-logs-by-json-tool` (`column`: `context` / `extra`
+   / `job_props` / `request_input`, plus `path`, `value`, `op`: `eq`
+   (default), `exists` (no value needed), `gt` / `lt` (numeric) or
+   `contains` (case-insensitive substring)).
+10. **Known words** (a message fragment, a class name) →
+    `search-logs-text-tool` (`query`, full-text).
+11. **Open-ended / fuzzy / natural language** ("checkout felt slow",
+    "intermittent SSL error") → **`search-logs-hybrid-tool`** is the right
+    default. It runs full-text and semantic search in parallel and fuses
+    both rankings with Reciprocal Rank Fusion, so it catches BOTH exact
+    identifiers and meaning. Each hit carries `score` and `source`
+    (`lexical` / `semantic` / `both`). An e-mail, a UUID or a hex id
+    written in the query becomes an exact filter (on `user_id`,
+    `trace_id`, `message`, `context`, `extra`, and the whole trace of a
+    matching entry), so a question like "the request of jane@shop.com
+    that changed her profile" works as is: write the identifier verbatim
+    and describe the rest in plain words.
+
+12. **The user's own words, or the logs page's search** →
+    `search-logs-tool`. It is the search of the Owlogs logs page and
+    returns whole traces, best first, with `read_as` (the query actually
+    run). `mode: "simple"` (default, no language model): `query` uses the
+    search field's syntax, tokens `level:error`, `origin:http|queue|cli|schedule`,
+    `user:<id>`, `route:<path>`, `job:<class>`, `ip:<address>`,
+    `trace:<id>`, other words searched in messages, e.g.
+    `level:error origin:http checkout`. `mode: "ai"`: `query` is a plain
+    question ("les requêtes les plus lentes de nicolas hier"); a model
+    reads it as those tokens plus a period and a sort, a named person
+    becoming `user:<id>`. One paid call per new question (cached 24 h);
+    the answer's `cost_usd` gives it. `period` (`15m`, `1h`, `6h`, `24h`
+    default, `7d`, `all`), `sort` (`relevance`,
+    `time`, `duration`), `limit` (1-50 traces), `app_env`, `app_url`.
+    Every search is journalled (query, reading, result count, time) to
+    improve the search.
 
 ### When NOT to use hybrid
 
-- **Single-token / phrase** that you KNOW is in the message ("X-Owlogs-Spent",
-  a class name) → `search_logs_text` is enough and cheaper.
-- **Pure semantic** with no keyword overlap ("conceptually similar errors")
-  → `search_logs_semantic` skips the rerank cost and works fine.
-- **Cost-conscious follow-up** (you already have 5 candidate trace_ids and
-  just want to filter them by level / route) → `search_logs_advanced` with
-  the structured filters, no embedding call needed.
+- A single token / phrase you KNOW is in the message → `search-logs-text-tool`.
+- Pure "conceptually similar" with no keyword overlap →
+  `search-logs-semantic-tool` (the vector leg alone).
+- You already have a few candidate trace_ids and only need to filter by
+  level / route → `search-logs-advanced-tool` (no embedding call).
 
-Hybrid is more precise but pays for an embedding call AND a reranker call —
-~20 owlogs per call vs ~15 for pure semantic. Worth it when you'd otherwise
-be playing whack-a-mole with semantic false positives.
+Counting: `count-logs-tool` counts logs in total or grouped (`group_by`:
+`level_name`, `app_env`, `app_url`, `origin`, `route_name`, `job_class`,
+`channel`, `user_id`, `ip`, `day`, `hour`), optionally filtered by
+`field` + `value` or `levels`. `interval` (`5m`, `1h`, `1d`; not with
+`group_by`) returns one count per time bucket, and `distinct` (`trace_id` or
+`user_id`) also counts the distinct values.
 
 For perf:
 
-- `analyze_route_performance` returns p50/p95/max + top errors + slowest
-  traces in **one** call.
-- `analyze_measures` aggregates `measures[].label/duration_ms` instrumentation.
-- `list_slow_traces` ranks individual traces by `duration` (default,
-  MAX(duration_ms) per trace), `memory` (MAX(memory_peak_mb)), or
-  `entries` (COUNT(*) of log lines per trace — good proxy for
-  query-heavy / chatty traces). Combine with `min_duration_ms`,
-  `min_memory_mb`, or `min_entries` thresholds to filter noise.
+- `analyze-route-performance-tool` — p50/p95/max, error rate, p95 memory
+  and slowest traces in **one** call. Pass exactly one of `route_name` or
+  `job_class`.
+- `analyze-measures-tool` — aggregates the `measures[].label/duration_ms`
+  instrumentation (`label_contains`, `sort`: `p95` / `count` / `max`).
+- `analyze-memory-usage-tool` — ranks routes / URIs / jobs by memory
+  (`kind`: `peak` or `leaks`; `group_by`: `uri` / `route_name` /
+  `job_class`).
+- `list-slow-traces-tool` — ranks individual traces by `sort`: `duration`
+  (default), `memory` or `entries` (log lines per trace, a proxy for
+  chatty / query-heavy traces). Combine with `min_duration_ms`,
+  `min_memory_mb`, `min_entries`, `origin` (`http` / `queue` / `cli` /
+  `schedule`), `route_name`, `job_class`.
+- `list-traces-tool` — traces over a period, `sort`: `recent` (default),
+  `worst` or `count`; `min_level`, `levels`.
+
+For incident timing and trends:
+
+- `error-rate-timeseries-tool` — logs, errors, warnings, error rate and p95
+  duration per bucket (`interval`: `5m`, `15m`, `1h`, `6h`, `1d`; default
+  follows the period). Filter with `origin`, `route_name`, `job_class`.
+- `list-anomalies-tool` — hourly detected `error_spike`, `traffic_drop`,
+  `latency_regression`, `silent_route` and `scan` (one IP hitting many 404s),
+  newest first (`kind`,
+  `severity`: `warning` / `critical`).
+- `get-route-overview-tool` — every route (`kind: "route"`) or job
+  (`kind: "job"`) with volume, errors, error rate, p50 / p95 / max and p95
+  memory; `sort`: `volume`, `errors`, `error_rate`, `p95`.
+- `top-messages-tool` — most frequent messages (numbers and ids
+  normalized), errors by default; `levels` to change that.
+- `list-job-runs-tool` — one row per job run with attempts, duration, queue,
+  status and error (`job_class`, `queue_name`, `failed_only`).
 
 For correlation / impact:
 
-- `who_was_affected(trace_id|issue_id)` → distinct users, emails, routes.
-- `get_user_recent_errors(user_id)` → last N error traces for ONE
-  upstream user (use when a real user complained — pass the opaque
-  `user_id` exactly as the upstream app emitted it, bigint / UUID /
-  ULID / email / slug). Cheaper and tighter than `search_logs_by_field`
-  as it pre-dedupes by trace_id and filters to error severities.
-- `compare_deployments(base_sha, head_sha)` → NEW vs disappeared error
-  messages between two deploys.
+- `who-was-affected-tool(trace_id)` → distinct users, emails, routes,
+  app_urls and envs hit by that trace.
+- `get-user-recent-errors-tool(user_id)` → last N error traces for ONE
+  upstream user (pass the opaque `user_id` exactly as the app emitted it).
+  `include_warnings: true` adds WARNING entries. Tighter than
+  `search-logs-by-field-tool` as it pre-dedupes by trace.
+- `user-activity-tool(user_id)` → that user's journey: their logs grouped by
+  trace, in order, with route or job, worst level and duration (not only
+  errors).
+
+For forms:
+
+- `list-validation-failures-tool` — where forms fail validation, grouped by
+  `group_by` `route` (default), `field` or `route_field`: failures, distinct
+  users and IPs, last sighting, a sample error. `route_name` to focus.
+- `list-rage-submits-tool` — bursts of invalid submissions by one person
+  (user, else IP) on one form: attempts, fields, traces. Tune with
+  `min_attempts` (default 3) and `max_gap_seconds` (default 120).
+  `succeeded_after` is a heuristic, not a certainty.
+
+Both read the `validation.failed` lines sent by recent versions of the agent;
+older agents' 422 lines count too, but without field names.
+
+For 404s:
+
+- `list-not-found-tool` — `group_by` `ip` (default): who scans, with distinct
+  paths, `sensitive_probes` (`.env`, `.git`, `wp-`…), busiest minute and
+  `likely_scanner`; `group_by` `path`: the missing URLs asked most, with
+  distinct IPs and users and `likely_broken_link`. `min_hits` (default 5),
+  `ip` to focus. Hourly scans also show in `list-anomalies-tool` as kind `scan`.
+
+For deploys:
+
+- `list-releases-tool` — releases (git_sha) seen, newest first, with log
+  and error counts.
+- `check-since-tool(git_sha | since)` — ONE call after a deploy: new error
+  messages and the error-rate change.
+- `compare-deployments-tool(baseline_git_sha, candidate_git_sha)` — error
+  volume and NEW error messages between two deploys. Each side accepts a
+  sha, `latest` or `previous` (no arguments = latest vs previous), or an
+  arbitrary window via `baseline_from` / `baseline_to` / `candidate_from`
+  / `candidate_to` (ISO 8601).
+
+## Pagination
+
+List and search tools return `next_cursor` when more rows exist (`null`
+otherwise). Pass it back unchanged as `cursor`, with the SAME other
+arguments, to get the next page; do not re-run the query with a bigger
+`limit` unless you need to. `tail-logs-tool` is different: it returns
+`last_id`, which you pass as `after_id`.
+
+## Recipes
+
+### "When did this problem start?"
+
+1. `error-rate-timeseries-tool(period: "24h")` (add `route_name` /
+   `job_class` / `app_env` to focus) and look for the first bucket where
+   the error rate jumps.
+2. `list-anomalies-tool` for the same window: it names the detected spikes,
+   traffic drops, latency regressions and silent routes, with their hour.
+3. `check-since-tool(since: <that instant>)` or `list-releases-tool` to see
+   whether a deploy lines up.
+
+### "Understand this error"
+
+1. `get-log-context-tool(id)` — the logs right before and after one log
+   line (`before` / `after`, same trace by default; `same_trace: false` for
+   the same app_env and app_url).
+2. `get-trace-timeline-tool(trace_id)` — the trace as a waterfall: offset and
+   duration of each log, measures, and the 10 slowest steps. Use it when the
+   question is "where did the time go".
+3. Then `get-trace-markdown-tool` if you must fix the code.
+
+### Incident: what changed?
+
+`compare-periods-tool(a_from, a_to, b_from, b_to)` — A is the window
+before, B the window after (all four are required). `group_by`: `route_name`
+(default), `job_class` or `message`. Rows show volume, errors, error rate and
+p95 with the delta, worst degradation first. For two releases rather than
+two windows use `compare-deployments-tool`.
+
+### Forms that fail
+
+`list-validation-failures-tool` to see which routes / fields reject users
+most, then `list-rage-submits-tool` to find the people stuck in a loop
+(retrying the same invalid form). Open a `trace_id` from a burst with
+`get-trace-markdown-tool`.
+
+### Scans and broken links
+
+`list-not-found-tool` (by `ip`) to see who probes the app; a row with
+`sensitive_probes` > 0 is a vulnerability scanner, worth blocking at the edge.
+`list-not-found-tool(group_by: "path")` to find broken links: a path asked by
+several people and not probed by scanners (`likely_broken_link`). Grep the
+codebase for the path to find the link that points to it.
+
+### Following live while the user reproduces
+
+1. `tail-logs-tool(app_env: ..., levels: [...])` — latest logs, oldest first;
+   keep `last_id`.
+2. Ask the user to reproduce.
+3. `tail-logs-tool(after_id: <last_id>)` — only the new logs; repeat. If
+   `has_more` is true, call again right away.
+
+### Paging through a long result
+
+Call the same tool with the same arguments plus `cursor: <next_cursor>`
+until `next_cursor` is `null`.
 
 ## Trace deep-dive — pick the right tool for the user's intent
 
-Two flavours of "I want to understand this trace":
-
 ### A. The user wants you to **FIX the code** that broke
 
-Use `get_trace_markdown(trace_id)`. Returns the FULL trace as markdown —
-metadata, request input, error message, every entry's stacktrace,
-breadcrumbs, performance measures, all secrets redacted. **Pure DB read,
-zero owlogs spent on the Owlogs side.** Your local LLM (the IDE) reads
-it natively and can walk the stacktrace into the local source tree via
-Read / Grep.
+Use `get-trace-markdown-tool(trace_id)`. Returns the FULL trace as markdown
+(metadata, request input, error message, every entry's stacktrace,
+breadcrumbs, performance measures), secrets redacted; `max_chars` caps its
+size (default 60000). It is a pure DB read. Your local LLM (the IDE) reads it
+natively and can walk the stacktrace into the local source tree via Read /
+Grep.
 
-This is the right call for: "fix this trace", "why is this failing",
-"reproduce locally", "what's wrong with the checkout flow", anything
-where the agent's next step is to read source code.
+Right call for: "fix this trace", "why is this failing", "reproduce
+locally", anything where the next step is to read source code.
 
 ### B. The user wants an **explanation in prose**
 
-Use `summarize_trace_narrative(trace_id)`. Returns a 2-paragraph
-narrative, ~10× cheaper input than a raw markdown dump. Costs owlogs
-(it runs a cheap sub-agent server-side) but the answer is short and
-self-contained — the user reads, they don't ask you to fix.
+Use `summarize-trace-narrative-tool(trace_id)`. Returns a 2-paragraph
+narrative, far smaller than a raw dump (`language_hint` sets the language).
+It runs a cheap model server-side; the answer is short and self-contained.
 
-For a **stacktrace explanation only** (one specific exception, no
-fix-the-code intent) → `summarize_stacktrace(trace_id|entry_id)`.
+For a **stacktrace explanation only** →
+`summarize-stacktrace-tool(trace_id | entry_id, focus?)`.
 
-For a **one-liner cause** in a list (annotating each of the top N
-issues) → `extract_root_cause(trace_id)` per item.
+For a **one-liner cause** in a list (annotating each of the top N errors)
+→ `extract-root-cause-tool(trace_id | entry_id)` per item.
 
 ### C. Cheap stats first
 
-Always call `get_trace_summary(trace_id)` BEFORE either A or B if you're
-not sure which trace is the right one. It returns entry count, peak
-memory, first error, time bounds in a tiny payload — useful to confirm
-you've identified the right incident.
+Call `get-trace-summary-tool(trace_id)` BEFORE A or B if you're not sure
+which trace is the right one. It returns counts, worst level, duration and
+the first error in a tiny payload.
 
-### Avoid
+### D. Raw rows
 
-- `get_trace(trace_id)` is the chat-only legacy that returns raw JSON
-  payloads — DO NOT call it from the IDE; `get_trace_markdown` produces
-  a more readable, smaller, secret-redacted output for the same data.
+`get-trace-tool(trace_id)` returns the raw log rows of a trace (200 at most,
+`compact: true` by default) and `get-log-entry-tool(id)` one entry with all
+its columns. Use them when you need exact column values (e.g. `context`
+JSON); for reading an error to fix it, prefer `get-trace-markdown-tool`.
 
 ## Always include a deeplink to the trace
 
 When you mention a specific trace in your reply, **always** call
-`build_trace_url(trace_id)` and surface the URL as a clickable link. Do
-NOT hand-craft the URL; do not paraphrase a stacktrace without giving the
-user a way to open the full payload.
-
-## GitHub tools — use the IDE's local repo, not github.com
-
-The 6 GitHub **code-inspection** tools are intentionally soft-disabled
-when called from an IDE — they would round-trip to github.com unnecessarily:
-
-- ❌ `github_search_code` — use IDE's `Grep` / `rg` on the local clone.
-- ❌ `github_get_file` — use IDE's `Read` on the local file.
-- ❌ `github_list_files` — use IDE's `Glob` / `find` / file picker.
-- ❌ `github_list_commits`, `github_get_commit`, `github_compare_refs` —
-  use `git log`, `git show`, `git diff` locally.
-
-If you call any of them you'll get an error message reminding you to use
-the local tools. ONLY exception: when the human asks about a remote ref
-the local clone can't reach (a PR diff from a fork, a commit on another
-branch the user hasn't fetched, etc.) — then it's fine to call them.
-
-The GitHub **issue / PR** tools remain useful and are NOT disabled:
-
-- ✅ `github_list_issues`, `github_get_issue`, `github_search_issues` —
-  remote ticket queue.
-- ✅ `github_list_pull_requests`, `github_get_pull_request` — review
-  context.
-- ✅ `github_create_issue`, `github_comment_issue` — open / annotate
-  tickets.
-
-### Recommended recipe — file an issue from a real error
-
-When the user says "open a ticket for this" after looking at a trace:
-
-1. `get_trace_summary(trace_id)` — confirm it's the right trace.
-2. `github_create_issue(repo: "owner/repo", title, body, trace_id, labels)`
-   with a body using the markdown structure
-   `**Symptom**` / `**Suspected cause**` / `**Steps to reproduce / context**`
-   / `**Proposed fix**`.
-
-When `trace_id` is passed, the **server-side** appends the full trace
-export (metadata + error summary + breadcrumbs + perf measures, all with
-secrets redacted) to the issue body inside a `<details>` block. **You do
-not need to paste log content yourself** — saves a lot of input tokens
-and gets you a richer issue for free.
+`build-trace-url-tool(trace_id, entry_id?)` and surface the URL as a
+clickable link. Do NOT hand-craft the URL.
 
 ## Working with the local code
 
 ### "Find errors related to this file" / "explain how this endpoint works"
 
 1. Use the IDE's `Read` to load the local file the user is editing.
-2. Use `search_logs_advanced(mentions: '<class basename>')` to find logs
-   that mention it (the `mentions` parameter scans
-   `caller_file + caller_method + stacktrace + message`).
-3. Cross-reference: the `trace_id`s you find can be expanded with
-   `get_trace_summary` → `summarize_trace_narrative`.
+2. Use `search-logs-advanced-tool(mentions: '<class basename>')` to find
+   logs that mention it (`mentions` scans the message, stacktrace and
+   caller file).
+3. Expand the `trace_id`s you find with `get-trace-summary-tool` →
+   `summarize-trace-narrative-tool`.
 
 ### "Fix this error" / "reproduce this trace locally" — the killer recipe
 
-1. `get_trace_summary(trace_id)` — confirm it's the right incident.
-2. `get_trace_markdown(trace_id)` — pull the full export (ZERO owlogs
-   spent). This gives you the exception class + message, the failing
-   request input (URL, method, payload, user_id), the full stacktrace
-   with file paths, the breadcrumbs leading to the failure, and any
-   inline performance measures.
-3. Use the IDE's `Read` on the top user-code frames from the stacktrace
-   (skip vendor frames). The file paths in the export match the user's
-   local clone unless they're on a different branch.
-4. `Grep` for related code paths if the error message mentions a
-   specific value or constant.
-5. Propose the fix as a diff in the editor. Mention the deeplink from
-   `build_trace_url(trace_id)` so the user can verify against the live
+1. `get-trace-summary-tool(trace_id)` — confirm it's the right incident.
+2. `get-trace-markdown-tool(trace_id)` — pull the full export: exception
+   class + message, request input (URL, method, payload, user_id), the full
+   stacktrace with file paths, breadcrumbs and inline measures.
+3. Use the IDE's `Read` on the top user-code frames (skip vendor frames).
+   The file paths match the user's local clone unless they're on another
+   branch.
+4. `Grep` for related code paths if the error mentions a specific value or
+   constant.
+5. Propose the fix as a diff in the editor, with the link from
+   `build-trace-url-tool(trace_id)` so the user can verify against the live
    trace.
 
-This is faster AND cheaper than the chat-style flow:
-- Cheaper: zero owlogs (no LLM on the Owlogs side).
-- Faster: one tool call gives you everything; no need to chain
-  summarize_* calls and then ask the user "ok now show me the file".
+This is faster than chaining summaries: one tool call gives you everything,
+and the precise file / line info is preserved.
 
 ## Discovering other workspaces
 
 The current MCP session is **pinned** to the workspace in the URL. To
 investigate a sibling workspace (e.g. comparing prod to staging):
 
-1. Call `list_workspaces` — returns slugs + ready-to-paste `mcp_url`s for
-   every workspace the user has access to.
+1. Call `list-workspaces-tool` — returns the slugs and ready-to-paste MCP
+   URLs of every workspace the user can open.
 2. **Tell the user** to add another MCP server entry to their IDE config
-   using the new `mcp_url` and the SAME `Authorization: Bearer` token.
-3. Restart the IDE. The new server will appear alongside the current one.
+   using the new URL and the SAME `Authorization: Bearer` token.
+3. Restart the IDE. The new server appears alongside the current one.
 
 You **cannot** switch workspace within a session — don't try.
 
 ## Things to avoid
 
-- Calling `get_trace` (legacy JSON dump). Use `get_trace_markdown` —
-  same data, smaller, secret-redacted, parsable.
-- Calling `summarize_trace_narrative` when the user wants you to FIX
-  the code. The narrative costs owlogs AND drops the precise file/line
-  info you need — `get_trace_markdown` is free AND gives you more.
-- Calling any tool before `get_trace_summary` when you're not sure
-  which trace is the right one (~200-byte response, nearly free).
-- Hand-writing the trace URL. Always use `build_trace_url`.
-- Calling `github_search_code` / `github_get_file` when the project is
-  open in the IDE.
-- Forgetting to forward `trace_id` to `github_create_issue` — without it
-  you'd have to hand-write the trace context and burn tokens.
-
-## Token cost transparency
-
-Every MCP HTTP call debits a flat fee from the workspace's `ai_tokens`
-entitlement (the IDE transport runs a billing middleware on each
-`tools/call`). Five tiers, cheapest first:
-
-| Tier | Owlogs per call | Tools |
-|---|---|---|
-| `light` | 1 | `whoami`, `list_workspaces`, `build_trace_url` |
-| `medium` (default) | 5 | `traffic_overview`, `count_logs`, `list_*`, `search_logs_by_field / _advanced / _by_json / _text`, `get_trace_summary`, `get_log_entry`, `analyze_route_performance`, `analyze_measures`, `top_errored_symbols`, `who_was_affected`, `get_user_recent_errors`, `compare_deployments`, every `github_*` |
-| `heavy` | 15 | `search_logs_semantic`, `get_trace`, `get_trace_markdown` |
-| `hybrid` | 20 | `search_logs_hybrid` (embedding + Cohere rerank) |
-| `llm` | 5 flat + actual LLM tokens | `summarize_stacktrace`, `summarize_trace_narrative`, `extract_root_cause` |
-
-The flat fee covers the DB / HTTP / transport infra cost — even
-pure-DB tools spend a non-zero number of owlogs per call. Add the
-ACTUAL LLM token cost on top for `summarize_*` and `extract_root_cause`.
-
-Every response carries `X-Owlogs-Spent` (this call) and
-`X-Owlogs-Remaining` (workspace balance after debit) headers. The user
-is billed in **owlogs** (≈ \$0.70 per million), debited from the
-workspace's `ai_tokens` entitlement. If `whoami` reports
-`status=exhausted` STOP — every subsequent call returns HTTP 402.
-
-Cost-minimising rules of thumb:
-- For raw data, use `get_trace_markdown` (heavy, but a single call gives
-  you the full picture — no LLM cost on top).
-- For prose, use `summarize_trace_narrative` (llm tier: short output,
-  cheap LLM call).
-- Cascade cheap → expensive: `traffic_overview` (medium) → `list_issues`
-  (medium) → `search_logs_advanced` (medium) → `search_logs_hybrid`
-  (hybrid) only if the cheaper lexical/structured filters came up empty.
+- Dumping `get-trace-tool` output into your answer when a summary
+  (`get-trace-summary-tool`, `summarize-trace-narrative-tool`) is enough.
+- Calling `summarize-trace-narrative-tool` when the user wants you to FIX
+  the code: the narrative drops the precise file/line info you need;
+  `get-trace-markdown-tool` gives you more.
+- Starting a deep-dive before `get-trace-summary-tool` when you're not sure
+  which trace is the right one.
+- Guessing a route, job or queue name: ask `list-field-values-tool`.
+- Mixing environments: scope with `app_env` / `app_url` (see
+  `list-environments-tool`) when the workspace holds several apps.
+- Hand-writing the trace URL. Always use `build-trace-url-tool`.
+- Escalating straight to `search-logs-hybrid-tool`: cascade
+  `traffic-overview-tool` → `list-recent-errors-tool` →
+  `search-logs-advanced-tool` first, and go fuzzy only if the structured
+  filters came up empty.

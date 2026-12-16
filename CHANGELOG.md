@@ -5,6 +5,12 @@ All notable changes to `skeylup/owlogs-agent-php` will be documented in this fil
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `user_id` is filled from the user logged in when the record is written when the context does not hold it (an auth guard that runs after `AddLogContext`, as with GraphQL or Sanctum). Before, those rows carried the user in `extra.user` only and the viewer showed them as guests. The guard is still looked up at most once per record, and not at all when the context already holds the user's id and details.
+
 ## [1.2.0] - 2026-12-16
 
 ### Added

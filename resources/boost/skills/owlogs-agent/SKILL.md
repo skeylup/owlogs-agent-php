@@ -1,81 +1,77 @@
 ---
 name: owlogs-agent
-description: 'ACTIVATE when the user asks to add logging, instrument a Laravel app, improve observability, trace workflows, or when they mention owlogs, Owlogs, OWLOGS_, skeylup/owlogs-agent-php, Skeylup\OwlogsAgent, Measure::, HasLogContext, or reference config/owlogs.php. Also activate when the user edits controllers, Livewire components, Actions, Services, Jobs, Listeners, Observers, or webhooks with the intent of adding Log::*, or asks ''where should I log this?'', ''add observability to this flow'', ''instrument these endpoints'', ''trace this request''. Guides the agent to add workflow-level logging that captures real business actions and decisions (state changes, external calls, branches, failures) and NOT data reads, view rendering, or framework internals. Relies on skeylup/owlogs-agent-php which auto-captures request / queue / command / exception context. Do NOT activate for generic log-level or logging-config questions unrelated to instrumenting app code, nor for other log shippers (Sentry, Flare, Bugsnag, Papertrail, ELK).'
+description: 'ACTIVATE when the user asks to add logging, instrument a Laravel app, improve observability or trace a workflow, or mentions owlogs, Owlogs, OWLOGS_, skeylup/owlogs-agent-php, Skeylup\OwlogsAgent, Measure::, HasLogContext or config/owlogs.php. Also activate when writing or changing controllers, Livewire components, actions, services, jobs, listeners, observers, commands or webhooks in a project that uses skeylup/owlogs-agent-php, and when the user asks "where should I log this?", "add observability to this flow", "trace this request". Guides the agent to add only decision logs (refusals, branches, external results, skips, fallbacks, batch results, swallowed exceptions, sensitive actions, webhooks) that the automatic collection cannot see, so each trace reads as a complete story. For a first or full setup of a project, use the owlogs-setup skill instead. Do NOT activate for log-level or logging-config questions unrelated to app code, nor for other log shippers (Sentry, Flare, Bugsnag, Papertrail, ELK).'
 license: MIT
 metadata:
   author: skeylup
   homepage: https://www.owlogs.com
 ---
 
-# Owlogs Agent — workflow instrumentation
+# Owlogs agent: decision logs in everyday code
 
-You are adding logging to a Laravel codebase that uses `skeylup/owlogs-agent-php`.
+You are writing code in a Laravel project that uses `skeylup/owlogs-agent-php`. A trace (one request, job or command and everything it triggers) must read as a complete story: what happened and why. The agent writes the skeleton on its own; you add only the decisions it cannot see.
 
-## What the package already does (do NOT duplicate)
+For a first setup, or to review a whole project (workflow map, automatic collection, users, noise, privacy, measures), use the **owlogs-setup** skill.
 
-- Enriches every log line with `trace_id`, `span_id`, `origin`, `user_id`, route, IP, duration, git SHA, sanitized request body.
-- Propagates the same `trace_id` from HTTP → queue jobs → artisan commands.
-- Captures queue job class / attempt / queue / connection, artisan command name + args.
-- Times every request, command, scheduled task and job (`duration_ms` + its own measure), and sends your `Measure` spans when it ends, with or without a log line after them. Never add a `Log::*` just to get measures or a duration shipped.
-- Groups a whole workflow under that `trace_id` with nothing to write: request or command, events (`event.dispatched`), sync and queued jobs (`job.dispatched`, `job.started`, `job.completed`), nested ones included. Do not pass trace ids to jobs by hand, and do not `Context::flush()` in application code: it cuts the workflow.
-- Attaches exception stacktraces on `Log::error(..., ['exception' => $e])` and `report()`.
-- Auto-events enabled by default (see `config/owlogs.php → auto_log`): auth, jobs, mail, notifications, slow queries, HTTP client calls, incoming error responses, middleware rejections, model changes, app events, `route.matched`, Livewire calls and GraphQL operations. `migration`, `schedule`, `db.transaction.*`, and cache hits / misses are opt-in. Toggle via `OWLOGS_AUTO_*` env vars.
-- Configurable auto-log sources worth knowing:
-  - `OWLOGS_AUTO_ROUTE_MATCHED` (on by default) — emits `route.matched` when the router resolves the route.
-  - `OWLOGS_AUTO_DB_TRANSACTION` (off by default) — emits `db.transaction.committed` / `db.transaction.rolled_back`.
-  - `OWLOGS_AUTO_LIVEWIRE_CALL` (on by default) — emits a debug line per Livewire component method call; set it to `false` to keep only the `livewire_calls` context.
-- **If a step deserves to appear in the trace timeline, emit an explicit `Log::info('[step.name]', [...])` — correlation by `trace_id` produces the same chronological narrative without any separate "trail" abstraction.**
+## Before you add a line
 
-Your job is to instrument the **application layer** — the part the package cannot see — so reading one `trace_id` reconstructs the business story.
+1. Read `docs/owlogs.md` if it exists: the project's message names, its closed lists of reasons, and the refused proposals (never add those).
+2. Check the line is not already written by the agent (below).
+3. Apply the test: *without this line, can someone reading the trace still tell why the workflow ended the way it did?* If yes, do not add it.
+4. When the user asked for a feature or a fix, add the decision lines it needs as part of the change and list them in your summary. When the user asked only for logging, show each line and ask before adding it.
 
-## Golden rule: log actions and decisions, not reads
+## What the agent already writes (never duplicate)
 
-A log line must answer **"what just changed, was decided, or left this app?"** — not "what did we load?".
+- Context on every line: `trace_id`, `span_id`, `origin`, `user_id` (and `extra.user` with `HasLogContext`), route, IP, duration, git SHA, the request input with secrets masked; job class, attempt and queue; command name and arguments.
+- One `trace_id` from the request through its events, sync and queued jobs and nested commands. Never pass trace ids to jobs by hand, and never call `Context::flush()` in app code: it cuts the trace.
+- Timing of every request, command, scheduled task and job, and your `Measure` spans, sent with or without a log line after them.
+- Lines on by default (`config/owlogs.php → auto_log`): `route.matched`, `job.*`, `auth.*`, `mail.sent`, `notification.*`, `db.slow_query`, `http.error` and `http.connection_failed` (the `Http` facade, failures only), `http.response` (4xx/5xx), `http.rejected` (401, 403, 419, `abort()`), `validation.failed`, `model.*` changes, `event.dispatched`, `livewire.call`, `graphql.operation`. Off by default: `schedule.failed`, `db.migration`, `db.transaction.*`, `cache.*`.
+- Stack traces of `Log::error(..., ['exception' => $e])`, `report($e)` and unhandled exceptions.
 
-### ✅ Log (state-changing or externally observable)
-- Resource created / updated / deleted (Order placed, Subscription cancelled, File deleted).
-- Decision / branch that changes the outcome (fraud check passed/failed, feature flag resolved, routing decision).
-- Payment, charge, refund, webhook processed.
-- External call leaving the app (Stripe, 3rd-party API, outbound webhook) — and its result.
-- Authorization check **fails** (policy denied, rate-limit hit).
-- Domain event dispatched.
-- Async job dispatched or completed with a business-meaningful result.
-- Guardrail fires (circuit breaker open, retries exhausted, quota exceeded).
-- User-facing error (validation batch rejected, import aborted).
+## The ten kinds of decision lines
 
-### ❌ Do NOT log
-- Reads (`Model::find`, `->get()`, `->paginate()`) unless the read itself *is* the business action (exports, reports).
-- View rendering, Blade partial loads, Livewire hydration, `mount()` / `render()`.
-- Steps already captured by the auto-log framework (`route.matched`, `mail.sent`, `job.started`, `db.transaction.committed`, etc.) — don't duplicate them with explicit `Log::*`.
-- Framework internals (middleware chains, container, config reads).
-- Loops: one log for the batch outcome, never one per iteration unless an iteration fails.
-- Debug statements ("got here", "value is X"). Use `Log::debug()` sparingly.
-
-## Never put this in any log payload
-
-Regardless of the call site (`Log::*`, `Measure::*` meta, `toLogContext()` return) — these never go in:
-
-- Secrets: API keys, tokens, JWTs, `.env` values, hashed passwords, 2FA seeds, signing secrets, OAuth state nonces.
-- Full credit-card numbers, full IBANs, CVV — last 4 digits at most.
-- Raw request bodies, raw 3rd-party API responses (they routinely contain keys the local test fixture doesn't show).
-- Full PII beyond the log's purpose: a "user changed plan" log doesn't need full address; a "shipping label printed" log does.
-- Closures, resources, file handles, `SplObjectStorage`.
-- Arrays of full Eloquent models — use `HasLogContext`, or pass `['ids' => [...]]` for bulk.
-- Customer-uploaded file contents (only filename + size + sha256).
-
-Rule of thumb: if you'd be uncomfortable seeing the row pasted into a shared Slack channel, redact before logging.
-
-## Log level choice
-
-| Level | When |
+| Kind | Typical spot |
 |---|---|
-| `Log::info()` | Successful business action happened — default for state changes. |
-| `Log::warning()` | Recoverable anomaly (retryable external error, degraded mode, quota close to cap). |
-| `Log::error()` | Business action failed, user got a broken outcome, guardrail tripped. Use `['exception' => $e]` or `report($e)` to ship the stacktrace. |
-| `Log::critical()` | Data integrity at risk, payment discrepancy, auth bypass. |
-| `Log::debug()` | Off in prod (`LOG_LEVEL=info`). Keep for high-churn internal flows needing post-mortem. |
+| 1. Business refusal | An early return or redirect with an error for a business reason (not validation, not `abort()`). |
+| 2. Branch that changes the outcome | `if`/`match` on a plan, status, flag or threshold choosing a different path. |
+| 3. State change with a cause | A status transition whose trigger or reason is not in the trace. |
+| 4. Result of an external call | SDK calls (Stripe, AWS, AI APIs) and the success path of calls whose answer drives what follows. |
+| 5. Skip or idempotence | `if ($alreadyDone) return;`, nothing to do, lock not acquired, duplicate. |
+| 6. Fallback or degraded path | A `catch` returning a default, a backup provider, a stale cache served. |
+| 7. Result of a batch | One line per loop with counts, never one per item. |
+| 8. Exception caught and dropped | A `catch` with no `report()`, no log, no rethrow. |
+| 9. Sensitive action (audit) | Roles, permissions, exports, deletions, security or billing settings, impersonation. |
+| 10. Incoming webhook | What the app did with the event: type, provider id, outcome. |
 
-## Tooling cheat-sheet
+Examples for each: the owlogs-setup skill's [references/catalogue.md](../owlogs-setup/references/catalogue.md).
+
+## Line rules
+
+- **Message**: the style of `docs/owlogs.md` or of the project's existing lines when there is one; otherwise a stable `domain.event` name in snake case (`checkout.payment_declined`). Never with values inside: values go in the context, so Owlogs can group and count the line.
+- **reason**: one value from a closed list (an enum, constants or the list in `docs/owlogs.md`), never free text.
+- **Context**: ids and `HasLogContext` models (`['order' => $order]`), plus the few values the decision used. The current user is attached already: never pass `['user' => auth()->user()]`.
+- **Level**: `info` for a normal decision or outcome; `warning` for a refusal, an unusual skip, a fallback; `error` for a failure someone must act on, with `'exception' => $e`; `critical` for data integrity or money at risk.
+- **Never** log: reads, rendering (`mount()`, `render()`, `build()`), "got here" lines, a line before a `throw`, a line per loop iteration, framework internals, anything already in the list above.
+
+```php
+if (! $order->isRefundable()) {
+    Log::warning('refund.refused', ['order' => $order, 'reason' => 'outside_refund_window']);
+    return back()->withErrors(['refund' => __('This order can no longer be refunded.')]);
+}
+```
+
+## Never in a log, a measure or `toLogContext()`
+
+- Secrets: API keys, tokens, JWTs, `.env` values, hashed passwords, 2FA seeds, signing secrets, OAuth nonces.
+- Full card numbers, IBANs, CVV (last 4 digits at most).
+- Raw request bodies and raw third-party responses (they often hold keys or personal data).
+- Personal data beyond the line's purpose.
+- Closures, resources, file handles, arrays of full models (use `HasLogContext`, or `['ids' => [...]]`).
+- Uploaded file contents (name, size and sha256 only).
+
+If you would not paste the line in a shared team channel, do not log it.
+
+## Tools
 
 ```php
 use Illuminate\Support\Facades\Log;
@@ -83,142 +79,21 @@ use Skeylup\OwlogsAgent\Measure;
 use Skeylup\OwlogsAgent\Contracts\HasLogContext;
 ```
 
-- `Log::info('Order placed', ['order' => $order, 'amount_cents' => $order->total]);`
-  Pass Eloquent models directly when they implement `HasLogContext` — curated, no accidental leak.
-- `Measure::track('stripe.charge', fn () => $stripe->charges->create([...]));` — time an external call, attached to the request's measures.
-- `Measure::checkpoint('feature_flag.resolved', ['flag' => 'new_checkout', 'value' => true]);` — instant marker.
+- `Log::info('payment.captured', ['order' => $order, 'charge_id' => $charge->id]);`
+- `Measure::track('stripe.charge', fn () => $stripe->charges->create([...]), ['cents' => $cents]);` times an external call or a heavy step.
+- `Measure::checkpoint('flag.resolved', ['flag' => 'new_checkout', 'value' => true]);` marks a frequent decision without a log line.
 
-## Reference files — read the one you need
+## References
 
-- [references/measure.md](references/measure.md): `Measure::track` / `start` / `stop` / `checkpoint`, label convention, meta, what to wrap.
-- [references/has-log-context.md](references/has-log-context.md): how the package consumes `HasLogContext`, what `toLogContext()` returns, priority order, checklist, multi-tenant apps.
-- [references/per-layer.md](references/per-layer.md): where the log goes per layer — Livewire, GraphQL (Lighthouse), controllers, actions / services, inheritance, jobs, scheduled tasks, listeners / observers, mail, middleware, validation, webhooks, admin / impersonation, bulk, files, tests.
+- [references/per-layer.md](references/per-layer.md): where the line goes in Livewire, GraphQL, controllers, actions and services, inheritance, jobs, scheduled tasks, listeners and observers, mail, middleware, webhooks, admin and impersonation, bulk operations, files, tests.
+- [references/has-log-context.md](references/has-log-context.md): what `toLogContext()` returns, priority order, checklist, tenants.
+- [references/measure.md](references/measure.md): `Measure::track`, `start`/`stop`, `checkpoint`, labels, meta, what to wrap.
 
-## Execution plan (run in order)
+## Settings you may need
 
-> Use this as the macro plan. For per-layer contracts (Livewire, Services, Jobs, Schedule, Listeners, Webhooks, Admin/Impersonation, Bulk, Files), follow [references/per-layer.md](references/per-layer.md).
+- A noisy event or job: `ignored_events`, `ignored_jobs` (lists in the published `config/owlogs.php`, `php artisan vendor:publish --tag=owlogs-agent-config`).
+- Model lines limited to the domain models: `auto_log.model_changes_models`.
+- Scheduled task failures: `OWLOGS_AUTO_SCHEDULE=true`.
+- Query spans and N+1 detection: `OWLOGS_MEASURE_DB=true`, best tried in staging first.
 
-### 1. Discover the workflows
-
-List candidates with Grep/Glob:
-- `app/Http/Controllers/**/*.php` — HTTP entry points.
-- `app/Livewire/**/*.php` — Livewire actions (methods, not `mount` / `render`).
-- `app/Actions/**/*.php`, `app/Services/**/*.php`, `app/UseCases/**/*.php` — business logic.
-- `app/Jobs/**/*.php` — async work.
-- `app/Console/Commands/**/*.php` — cron / ops.
-- `app/Listeners/**/*.php`, `app/Observers/**/*.php` — reactive code.
-- `routes/` — search for `webhook`, `stripe`, `github`, etc.
-
-Pick the top 15–25 **business-meaningful** entry points. Skip read-only controllers (`index`, `show`).
-
-### 2. Implement `HasLogContext` on key models first
-
-Follow [references/has-log-context.md](references/has-log-context.md). Priority order: `User` → tenant/team → main transactional entities. Minimum for the User model:
-
-```php
-use Skeylup\OwlogsAgent\Contracts\HasLogContext;
-
-class User extends Authenticatable implements HasLogContext
-{
-    public function toLogContext(): array
-    {
-        return [
-            'id'    => $this->getKey(),
-            'email' => $this->email,
-            'role'  => $this->role,
-            'plan'  => $this->plan,
-        ];
-    }
-
-    public function getLogContextLabel(): string
-    {
-        return trim("{$this->first_name} {$this->last_name}") ?: $this->email;
-    }
-}
-```
-
-Once this is in place, every request automatically carries the user info — **you don't need to pass `['user' => $user]` anywhere**.
-
-### 3. Instrument one workflow at a time
-
-Pattern: **action → outcome log**. If any intermediate step deserves the timeline, add its own `Log::info('[step.name]', [...])`.
-
-**Controller / Livewire / Action entry:**
-```php
-public function store(CreateOrderRequest $request): RedirectResponse
-{
-    $order = Measure::track('create_order', fn () => $this->createOrder->handle($request->validated()));
-    Log::info('Order placed', [
-        'order' => $order,
-        'amount_cents' => $order->total,
-        'payment_method' => $request->input('payment_method'),
-    ]);
-    return redirect()->route('orders.show', $order);
-}
-```
-
-**External call:**
-```php
-try {
-    $charge = Measure::track('stripe.charge', fn () => $this->stripe->charges->create([...]), ['cents' => $cents]);
-    Log::info('Payment captured', ['charge_id' => $charge->id, 'cents' => $cents]);
-} catch (\Stripe\Exception\CardException $e) {
-    Log::warning('Payment declined', ['code' => $e->getStripeCode(), 'cents' => $cents]);
-    throw $e;
-}
-```
-
-**Decision branch:**
-```php
-if ($user->isOnTrial() && $trialExpired) {
-    Log::info('Trial expired, downgrading', ['user' => $user, 'days_over' => $daysOver]);
-    $this->downgrade($user);
-}
-```
-
-**Job body** (auto-events already cover dispatch/fail — log the business outcome):
-```php
-public function handle(): void
-{
-    $report = Measure::track('generate_report', fn () => $this->builder->build($this->periodId));
-    Log::info('Monthly report generated', ['period' => $this->periodId, 'rows' => $report->rowCount()]);
-}
-```
-
-**Webhook handler:**
-```php
-Log::info('Webhook received', ['provider' => 'stripe', 'type' => $event->type, 'event_id' => $event->id]);
-```
-
-### 4. Catch failures that matter
-
-Wherever a `try/catch` swallows an exception or converts it to a user message, add `Log::error('...', ['exception' => $e])` — otherwise that failure never makes it to the trace. Leave existing `report($e)` calls alone.
-
-### 5. Tune auto_log flags
-
-Most categories are on by default — no `.env` changes needed for jobs, auth, mail, notifications, slow queries, HTTP client calls, error responses, model changes, app events.
-
-Opt-in extras (disabled by default):
-```env
-OWLOGS_AUTO_MIGRATION=true   # migrations — noisy on deploys, enable if you audit them
-OWLOGS_AUTO_SCHEDULE=true    # scheduled task failures
-OWLOGS_AUTO_DB_TRANSACTION=true  # commits / rollbacks — noisy, for debugging silent rollbacks
-```
-
-`OWLOGS_AUTO_MODEL_CHANGES` is already `true`, but **you must still populate** `auto_log.model_changes_models` in `config/owlogs.php` — restrict it to your domain-critical models (e.g. `Subscription`, `Order`, `Invoice`). Never leave it unscoped for all models.
-Try `OWLOGS_MEASURE_DB=true` in staging first to find N+1s.
-
-### 6. Verify
-
-- Run a representative flow locally; confirm one `trace_id` produces a readable story: auto-logs (`route.matched`, etc.) → measures → business logs → outcome.
-- Re-read each added `Log::*` — if the message answers only "we reached line X", **delete it**.
-- Confirm no log leaks secrets, tokens, full request bodies, or 3rd-party API responses that may contain keys.
-
-## Deliverable to the user
-
-1. Files modified, grouped by domain (Auth, Billing, Orders, …).
-2. `OWLOGS_AUTO_*` flags enabled in `.env`.
-3. Models that now implement `HasLogContext`.
-4. Flows consciously skipped and why.
-
-Keep edits minimal — do not refactor, rename, or reorganize code while instrumenting.
+Keep edits minimal: do not refactor, rename or move code while adding lines.

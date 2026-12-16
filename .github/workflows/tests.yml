@@ -8,37 +8,54 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    name: PHP ${{ matrix.php }} / Laravel ${{ matrix.laravel }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: ${{ matrix.experimental == true }}
     strategy:
       fail-fast: false
+      # Every combination composer.json announces (the same as bin/matrix).
       matrix:
-        php: ['8.2', '8.3', '8.4']
-        laravel: ['11.*', '12.*']
         include:
-          - laravel: '11.*'
-            testbench: '9.*'
-          - laravel: '12.*'
-            testbench: '10.*'
-
-    name: PHP ${{ matrix.php }} - Laravel ${{ matrix.laravel }}
+          - { laravel: 8, php: '8.1', testbench: '^6.0', pest: '^1.22', plugin: '^1.4' }
+          - { laravel: 8, php: '8.2', testbench: '^6.0', pest: '^1.22', plugin: '^1.4' }
+          - { laravel: 9, php: '8.1', testbench: '^7.0', pest: '^1.22', plugin: '^1.4' }
+          - { laravel: 9, php: '8.2', testbench: '^7.0', pest: '^1.22', plugin: '^1.4' }
+          - { laravel: 9, php: '8.3', testbench: '^7.0', pest: '^1.22', plugin: '^1.4' }
+          - { laravel: 10, php: '8.1', testbench: '^8.0', pest: '^2.0', plugin: '^2.0' }
+          - { laravel: 10, php: '8.2', testbench: '^8.0', pest: '^2.0', plugin: '^2.0' }
+          - { laravel: 10, php: '8.3', testbench: '^8.0', pest: '^2.0', plugin: '^2.0' }
+          - { laravel: 10, php: '8.4', testbench: '^8.0', pest: '^2.0', plugin: '^2.0' }
+          - { laravel: 11, php: '8.2', testbench: '^9.0', pest: '^2.0', plugin: '^2.0' }
+          - { laravel: 11, php: '8.3', testbench: '^9.0', pest: '^2.0', plugin: '^2.0' }
+          - { laravel: 11, php: '8.4', testbench: '^9.0', pest: '^2.0', plugin: '^2.0' }
+          - { laravel: 12, php: '8.2', testbench: '^10.0', pest: '^3.0', plugin: '^3.0' }
+          - { laravel: 12, php: '8.3', testbench: '^10.0', pest: '^3.0', plugin: '^3.0' }
+          - { laravel: 12, php: '8.4', testbench: '^10.0', pest: '^3.0', plugin: '^3.0' }
+          - { laravel: 12, php: '8.5', testbench: '^10.0', pest: '^3.0', plugin: '^3.0' }
+          - { laravel: 13, php: '8.3', testbench: '^11.0', pest: '^4.0', plugin: '^4.0' }
+          - { laravel: 13, php: '8.4', testbench: '^11.0', pest: '^4.0', plugin: '^4.0' }
+          - { laravel: 13, php: '8.5', testbench: '^11.0', pest: '^4.0', plugin: '^4.0' }
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup PHP
-        uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
           extensions: mbstring, intl, pdo_sqlite
           coverage: none
 
-      - name: Install dependencies
+      - name: Install
         run: |
-          # The matrix tests the versions clients run, advisories or not.
+          # Les vieux Laravel tirent des paquets avec des avis de sécurité, que
+          # Composer écarterait sinon. Livewire se résout tout seul : 2.x sur
+          # Laravel 8 et 9, 3.x sur 10 et 11, 4.x sur 12 et 13.
           composer config policy.advisories.block false
-          composer require "laravel/framework:${{ matrix.laravel }}" "orchestra/testbench:${{ matrix.testbench }}" --no-interaction --no-update
-          composer update --prefer-dist --no-interaction
+          composer require --dev --no-update -W \
+            "laravel/framework:^${{ matrix.laravel }}.0" "orchestra/testbench:${{ matrix.testbench }}" \
+            "pestphp/pest:${{ matrix.pest }}" "pestphp/pest-plugin-laravel:${{ matrix.plugin }}"
+          composer update --prefer-dist --no-progress --no-interaction -W
 
-      - name: Run tests
+      - name: Test
         run: vendor/bin/pest

@@ -170,13 +170,51 @@ it('adds the logged-in user, the command and Livewire calls to extra', function 
     Context::addHidden('livewire_calls', [['method' => 'save']]);
 
     Log::channel('owlogs')->info('enriched');
-    $extra = json_decode(flushedRows('enriched')[0]['extra'], true);
+    $row = flushedRows('enriched')[0];
+    $extra = json_decode($row['extra'], true);
 
-    expect($extra['user'])->toBe(['id' => 5])
+    // The guard ran after the agent's middleware: the id comes from the user too.
+    expect($row['user_id'])->toBe(5)
+        ->and($extra['user'])->toBe(['id' => 5])
         ->and($extra['user_label'])->toBe('Jane')
         ->and($extra['command_name'])->toBe('app:sync')
         ->and($extra['command_args'])->toBe('app:sync --force')
         ->and($extra['livewire'])->toBe(['calls' => [['method' => 'save']]]);
+});
+
+it('keeps the user id of the context and never resolves the guard when the context has it all', function (): void {
+    $resolved = 0;
+    auth()->viaRequest('counting', function () use (&$resolved) {
+        $resolved++;
+
+        return null;
+    });
+    config(['auth.guards.counting' => ['driver' => 'counting'], 'auth.defaults.guard' => 'counting']);
+    Context::addHidden('user_id', 42);
+    Context::addHidden('user_context', ['team' => 'core']);
+
+    Log::channel('owlogs')->info('known user');
+    $row = flushedRows('known user')[0];
+
+    expect($row['user_id'])->toBe(42)
+        ->and($resolved)->toBe(0);
+});
+
+it('looks the guard up once per record when the context lacks the user', function (): void {
+    $resolved = 0;
+    auth()->viaRequest('counting', function () use (&$resolved) {
+        $resolved++;
+
+        return null;
+    });
+    config(['auth.guards.counting' => ['driver' => 'counting'], 'auth.defaults.guard' => 'counting']);
+    auth()->forgetGuards();
+
+    Log::channel('owlogs')->info('guest');
+    $row = flushedRows('guest')[0];
+
+    expect($row['user_id'])->toBeNull()
+        ->and($resolved)->toBe(1);
 });
 
 it('flushes on its own once the hard ceiling is reached', function (string $setting, int $value, int $logs): void {

@@ -42,7 +42,7 @@ Drop-in, zero-config, Octane-safe. Works with Laravel 8.65 through 13.
 - **Sanitized request input**: POST / PUT / PATCH bodies are captured with `password`, `secret`, `token`, `authorization`, `cookie`, `credit_card` values redacted.
 - **Exception stacktraces** including up to 3 levels of chained exceptions.
 - **Performance spans** via the `Measure` helper and optional automatic DB query tracking with N+1 detection.
-- **Opt-in lifecycle auto-logging** for route matched, auth events, job lifecycle, mail, cache, slow queries, scheduled tasks, model changes, DB transactions, Livewire calls, GraphQL operations, and more. Replaces the old breadcrumb pattern: each captured event becomes a standalone log line tagged with the shared `trace_id` — the timeline correlates the same way without the per-row payload overhead.
+- **Lifecycle auto-logging** (most of it on by default, each part toggled with an `OWLOGS_AUTO_*` variable) for route matched, auth events, job lifecycle, mail, cache, slow queries, scheduled tasks, model changes, DB transactions, Livewire calls, GraphQL operations, and more. Replaces the old breadcrumb pattern: each captured event becomes a standalone log line tagged with the shared `trace_id` — the timeline correlates the same way without the per-row payload overhead.
 - **Async delivery** via a debounced queue job: N flushes (HTTP request + queue jobs it dispatches) in the same window collapse to a single `ShipBufferedLogsJob` — no cascade, no blocking.
 - **Runtime-aware buffering**: non-Octane accumulates in RAM and flushes once per request/job/command boundary; Octane batches across requests with a 2 s / 20-log window so workers ship fewer, bigger payloads.
 - **Octane-safe**: no container / request injection into singletons, all state is reset between requests.
@@ -72,7 +72,23 @@ Prefer remote-only shipping? Set `LOG_CHANNEL=owlogs`.
 
 If `OWLOGS_API_KEY` is empty, the queue job is still dispatched but returns silently without hitting the network — handy for local development.
 
-If the project uses [Laravel Boost](https://github.com/laravel/boost), run `php artisan boost:update` to pick up the bundled AI instrumentation skill — your AI assistant will then know how to add workflow-level logging across the app automatically.
+### Skills for your AI tool (Laravel Boost)
+
+The package ships three skills that [Laravel Boost](https://github.com/laravel/boost) copies into the folder your AI tool reads (Claude Code, Cursor, Copilot, Codex…):
+
+| Skill | What it does |
+|---|---|
+| `owlogs-setup` | A guided setup, one phase at a time, that asks before every change: workflow map, automatic collection, users, noise and privacy, decision logs (each line approved by you), measures, and a check on a real trace. Keeps its decisions in `docs/owlogs.md`. |
+| `owlogs-agent` | The rules your AI follows whenever it writes code: only decision logs the agent cannot see on its own. |
+| `owlogs-mcp` | How to read your workspace's logs and traces through the Owlogs MCP server. |
+
+```bash
+composer require laravel/boost --dev   # if Boost is not installed yet
+php artisan boost:install              # first time: pick your AI tools, tick skeylup/owlogs-agent-php
+php artisan boost:update               # Boost already installed: tick skeylup/owlogs-agent-php when asked
+```
+
+Run `boost:update` from your terminal: when Composer runs it (a `post-update-cmd` script), it refreshes the skills already chosen but does not offer new packages. Then ask your AI tool: *"Use the owlogs-setup skill to set up Owlogs in this project."*
 
 ### Customising the config (optional)
 

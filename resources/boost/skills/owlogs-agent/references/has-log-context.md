@@ -25,7 +25,7 @@ In `src/Handlers/Concerns/BuffersAndShips.php`, `transformContext()` walks the c
 | Array | recursed into | — | — |
 | Scalar / null | left alone | ✅ | ✅ |
 
-So `Log::info('Order refunded', ['order' => $order])` only gives you usable data **if `Order` implements `HasLogContext`**. Otherwise you just get the ID and have to join back to the DB by hand.
+So `Log::info('order.refunded', ['order' => $order])` only gives you usable data **if `Order` implements `HasLogContext`**. Otherwise you just get the ID and have to join back to the DB by hand.
 
 ### What to return from `toLogContext()`
 
@@ -49,7 +49,7 @@ The package currently only ships the label for `auth()->user()` (as `extra.user_
 ### Prioritisation — implement in this order
 
 1. **`User`** — hit on every request, biggest ROI. Do this first.
-2. **Tenant / Team / Workspace** — if multi-tenant, pass it explicitly: `Log::info('X', ['tenant' => $tenant])`.
+2. **Tenant / Team / Workspace** — if multi-tenant, pass it explicitly: `Log::info('site.published', ['tenant' => $tenant])`.
 3. **Main transactional entities** — `Order`, `Invoice`, `Subscription`, `Project`, `Document`. The models that routinely appear in domain-failure reports.
 4. **Secondary entities** — only if they regularly end up in log context.
 
@@ -86,7 +86,7 @@ class Order extends Model implements HasLogContext
 
 Call site stays ergonomic:
 ```php
-Log::info('Order refunded', [
+Log::info('order.refunded', [
     'order'        => $order,   // → extra.order = {id, reference, status, total_cents, ...}
     'refund_cents' => $amount,
     'reason'       => $reason,
@@ -107,7 +107,7 @@ Log::info('Order refunded', [
 The package captures the authenticated user, but **no tenant**: it knows nothing of your tenancy setup. In a multi-tenant app the same primary-key id can belong to different rows in different tenants, so pass the tenant explicitly when the log is tenant-scoped. Use whatever your app exposes for the current tenant (`$tenantId` below):
 
 ```php
-Log::info('Site published', [
+Log::info('site.published', [
     'site' => $site,
     'tenant_id' => $tenantId,
 ]);
