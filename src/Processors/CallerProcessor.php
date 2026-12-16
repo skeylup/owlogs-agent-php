@@ -31,7 +31,7 @@ class CallerProcessor
     {
         $config = config('owlogs.caller', []);
         $this->maxFrames = (int) ($config['max_frames'] ?? 15);
-        $this->ignorePaths = $config['ignore_paths'] ?? ['/vendor/', '/packages/skeylup/owlogs-agent/src/'];
+        $this->ignorePaths = $config['ignore_paths'] ?? ['/vendor/', '/packages/skeylup/owlogs-agent/src/', '/packages/skeylup/owlogs-agent-php/src/'];
     }
 
     /**

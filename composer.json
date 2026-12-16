@@ -1,6 +1,9 @@
 {
     "$schema": "https://getcomposer.org/schema.json",
-    "name": "skeylup/owlogs-agent",
+    "name": "skeylup/owlogs-agent-php",
+    "replace": {
+        "skeylup/owlogs-agent": "self.version"
+    },
     "description": "Owlogs agent — ship Laravel logs to an Owlogs server for aggregation and viewing.",
     "type": "library",
     "keywords": [

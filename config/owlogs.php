@@ -280,6 +280,7 @@ return [
         'ignore_paths' => [
             '/vendor/',
             '/packages/skeylup/owlogs-agent/src/',
+            '/packages/skeylup/owlogs-agent-php/src/',
         ],
     ],
 

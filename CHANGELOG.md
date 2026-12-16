@@ -1,11 +1,11 @@
 # Changelog
 
-All notable changes to `skeylup/owlogs-agent` will be documented in this file.
+All notable changes to `skeylup/owlogs-agent-php` will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.1.0] - 2026-12-16
 
 ### Added
 
@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The package is now `skeylup/owlogs-agent-php` and replaces `skeylup/owlogs-agent`: `composer remove skeylup/owlogs-agent && composer require skeylup/owlogs-agent-php`. Namespace, config and `OWLOGS_*` variables are unchanged.
 - Transport: on `429`, the circuit reason is the server's `error` code when it sends one (e.g. `volume_rate_limit`), `quota_exhausted` otherwise.
 - Boost skills: the `owlogs-agent` skill is split into a short `SKILL.md` and `references/` files (Measure, HasLogContext, per-layer rules), and no longer assumes the host app uses a given tenancy package or auth stack.
 

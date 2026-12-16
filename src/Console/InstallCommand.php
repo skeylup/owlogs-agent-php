@@ -20,7 +20,7 @@ use Throwable;
  *
  * Collapses the manual copy-paste steps of the setup wizard into:
  *
- *   composer require skeylup/owlogs-agent
+ *   composer require skeylup/owlogs-agent-php
  *   php artisan owlogs:install --key=...
  */
 class InstallCommand extends Command

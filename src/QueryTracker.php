@@ -28,6 +28,7 @@ class QueryTracker
     private array $ignorePaths = [
         '/vendor/',
         '/packages/skeylup/owlogs-agent/',
+        '/packages/skeylup/owlogs-agent-php/',
     ];
 
     public function __construct()

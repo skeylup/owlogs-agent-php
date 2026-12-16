@@ -1,6 +1,6 @@
 ---
 name: owlogs-agent
-description: 'ACTIVATE when the user asks to add logging, instrument a Laravel app, improve observability, trace workflows, or when they mention owlogs, Owlogs, OWLOGS_, skeylup/owlogs-agent, Skeylup\OwlogsAgent, Measure::, HasLogContext, or reference config/owlogs.php. Also activate when the user edits controllers, Livewire components, Actions, Services, Jobs, Listeners, Observers, or webhooks with the intent of adding Log::*, or asks ''where should I log this?'', ''add observability to this flow'', ''instrument these endpoints'', ''trace this request''. Guides the agent to add workflow-level logging that captures real business actions and decisions (state changes, external calls, branches, failures) and NOT data reads, view rendering, or framework internals. Relies on skeylup/owlogs-agent which auto-captures request / queue / command / exception context. Do NOT activate for generic log-level or logging-config questions unrelated to instrumenting app code, nor for other log shippers (Sentry, Flare, Bugsnag, Papertrail, ELK).'
+description: 'ACTIVATE when the user asks to add logging, instrument a Laravel app, improve observability, trace workflows, or when they mention owlogs, Owlogs, OWLOGS_, skeylup/owlogs-agent-php, Skeylup\OwlogsAgent, Measure::, HasLogContext, or reference config/owlogs.php. Also activate when the user edits controllers, Livewire components, Actions, Services, Jobs, Listeners, Observers, or webhooks with the intent of adding Log::*, or asks ''where should I log this?'', ''add observability to this flow'', ''instrument these endpoints'', ''trace this request''. Guides the agent to add workflow-level logging that captures real business actions and decisions (state changes, external calls, branches, failures) and NOT data reads, view rendering, or framework internals. Relies on skeylup/owlogs-agent-php which auto-captures request / queue / command / exception context. Do NOT activate for generic log-level or logging-config questions unrelated to instrumenting app code, nor for other log shippers (Sentry, Flare, Bugsnag, Papertrail, ELK).'
 license: MIT
 metadata:
   author: skeylup
@@ -9,7 +9,7 @@ metadata:
 
 # Owlogs Agent — workflow instrumentation
 
-You are adding logging to a Laravel codebase that uses `skeylup/owlogs-agent`.
+You are adding logging to a Laravel codebase that uses `skeylup/owlogs-agent-php`.
 
 ## What the package already does (do NOT duplicate)
 

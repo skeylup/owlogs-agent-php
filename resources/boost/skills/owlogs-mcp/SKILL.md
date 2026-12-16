@@ -11,7 +11,7 @@ metadata:
 
 You are connected to an **Owlogs workspace** through the MCP HTTP server
 of the Owlogs service (not of the app you are working on: that app only
-ships its logs there with `skeylup/owlogs-agent`). You are running in an
+ships its logs there with `skeylup/owlogs-agent-php`). You are running in an
 IDE (Claude Code / Cursor / Windsurf / Cline / Codex CLI) on the user's
 machine, with **direct access to the local source tree** — leverage that.
 

@@ -52,9 +52,11 @@ Drop-in, zero-config, Octane-safe. Works with Laravel 8.65 through 13.
 ## Quickstart
 
 ```bash
-composer require skeylup/owlogs-agent
+composer require skeylup/owlogs-agent-php
 php artisan owlogs:install --key=owl_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 ```
+
+Coming from `skeylup/owlogs-agent`: `composer remove skeylup/owlogs-agent && composer require skeylup/owlogs-agent-php`. Namespace, config and `OWLOGS_*` variables are unchanged.
 
 That's the recommended path. The installer validates the key against the ingest endpoint (a bad key aborts before anything is written), writes the `OWLOGS_*` block to `.env` (diff-aware — existing lines are updated in place, package defaults are never added), auto-detects the buffer store (`redis` when reachable, `file` otherwise) and finishes by running `php artisan owlogs:doctor`. Useful flags: `--ingest-url=`, `--buffer-store=redis|file`, `--queue=`, `--env-file=`, `--no-validate`, `--emit-test-logs`, `--skip-doctor`. Grab the key from your workspace's **API keys** page on [owlogs.com](https://www.owlogs.com).
 
