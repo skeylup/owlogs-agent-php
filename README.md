@@ -9,11 +9,7 @@ Drop-in, zero-config, Octane-safe. Works with Laravel 8.65 through 13.
 ## Requirements
 
 - **PHP 8.1+** and **Laravel 8.65+**.
-- Full feature parity from Laravel 11. On Laravel 8/9/10, cross-job context
-  propagation (trace_id / breadcrumbs inheriting from the dispatching request)
-  falls back to a per-process polyfill — same-request and single-CLI
-  correlation still work, only the HTTP-request → queued-job hand-off is
-  best-effort.
+- Laravel 8 to 10 have no `Context`: the agent keeps its own and carries it in the job payload, so a request and its jobs stay one trace there too.
 - A queue driver (redis, database, sqs, etc.) — **required**: the ship job runs on the queue, no HTTP call blocks a request.
 - A persistent cache store (redis, file, database, memcached) — the debounce marker uses `Cache::add`; the `array` driver prevents de-duplication across requests.
 - Redis **or** a writable filesystem — for the cross-process log buffer store (see *How it works*).
@@ -39,7 +35,7 @@ Drop-in, zero-config, Octane-safe. Works with Laravel 8.65 through 13.
 ## Features
 
 - **Automatic context enrichment** on every log entry: `trace_id`, `span_id`, `origin`, `user_id`, `app_name`, `app_env`, `app_url`, `git_sha`, `uri`, `route_name`, `route_action`, `ip`, `user_agent`, `duration_ms`, etc.
-- **Distributed tracing**: the same `trace_id` flows from an HTTP request into every queue job it dispatches, so you can reconstruct the full lifetime of a request.
+- **Distributed tracing**: the same `trace_id` flows from an HTTP request into every queue job it dispatches, so you can reconstruct the full lifetime of a request. Sync jobs, nested jobs and retries are part of it: each execution has its own `span_id` and names its dispatcher in `parent_span_id`. This holds on every supported Laravel version.
 - **Caller location**: each log entry carries the `file:line` and `Class@method` where `Log::*()` was actually called — not the framework frame.
 - **Queue job metadata**: job class, attempt, queue, connection, plus the public (scalar) properties of the job payload.
 - **Artisan command metadata**: command name and arguments for CLI origin logs.
@@ -235,6 +231,8 @@ Most lifecycle events are captured automatically out of the box. Flip any switch
 | `OWLOGS_AUTO_JOB_COMPLETED`   | `true`  | A job completes successfully |
 | `OWLOGS_AUTO_JOB_FAILED`      | `true`  | A job fails (exception + attempt) |
 | `OWLOGS_AUTO_JOB_RETRYING`    | `true`  | A retry is requested |
+| `OWLOGS_AUTO_JOB_RELEASED_AFTER_EXCEPTION` | `true` | A job threw and was released for another attempt (`job.released_after_exception`, WARNING; only on Laravel versions that ship the event) |
+| `OWLOGS_AUTO_JOB_TIMED_OUT`   | `true`  | A job exceeded its timeout (`job.timed_out`, ERROR; only on Laravel versions that ship the event) |
 | `OWLOGS_AUTO_AUTH_LOGIN`      | `true`  | User logs in (email, IP, UA) |
 | `OWLOGS_AUTO_AUTH_FAILED`     | `true`  | Failed login attempt |
 | `OWLOGS_AUTO_AUTH_LOGOUT`     | `true`  | User logs out |
@@ -249,6 +247,8 @@ Most lifecycle events are captured automatically out of the box. Flip any switch
 | `OWLOGS_AUTO_DB_TRANSACTION`  | `false` | DB transaction committed / rolled back (opt-in — useful to debug silent rollbacks) |
 | `OWLOGS_AUTO_CACHE_HIT` / `OWLOGS_AUTO_CACHE_MISS` | `false` | Cache events (opt-in — very high volume) |
 | `OWLOGS_AUTO_HTTP_CLIENT`     | `true`  | Outgoing HTTP client errors (>= 4xx) |
+| `OWLOGS_AUTO_VALIDATION_FAILED` | `true` | Form validation failures (HTTP `ValidationException` and Livewire components) logged as `validation.failed: <METHOD> <path>` (WARNING) with `fields`, `error_count`, `errors`, `error_bag`, `source`. Never merged by dedup, so repeated invalid submits stay visible. `false` falls back to the plain `http.rejected` line |
+| `OWLOGS_AUTO_VALIDATION_MESSAGES` | `true` | Include up to 2 redacted messages (200 chars) per failing field in `validation.failed`; `false` sends the field names only |
 | `OWLOGS_AUTO_SCHEDULE`        | `false` | Scheduled task failed (opt-in) |
 | `OWLOGS_AUTO_LIVEWIRE_CALL`   | `true`  | Livewire `Component::method` calls as standalone timeline rows (no-op when livewire/livewire is not installed; context enrichment also runs regardless) |
 | `OWLOGS_AUTO_GRAPHQL_OPERATION` | `true` | Lighthouse GraphQL operations as standalone timeline rows (no-op when nuwave/lighthouse is not installed; context enrichment also runs regardless) |
@@ -317,9 +317,12 @@ Multiple flushes within the debounce window collapse to a single `ShipBufferedLo
 |---|---|---|
 | `OWLOGS_OCTANE_WINDOW_MS` | `2000` | Octane only: flush RAM when this many ms elapsed since the first buffered record |
 | `OWLOGS_OCTANE_BATCH_COUNT` | `20` | Octane only: flush RAM when this many records are buffered |
+| `OWLOGS_OCTANE_MEMORY_TRACKING` | `true` | Octane only: log `[octane.req.leak_signal]` (WARNING, `delta_mb`) when a worker keeps more memory after a request than before, for Owlogs' memory tool (`kind=leaks`) |
+| `OWLOGS_OCTANE_LEAK_THRESHOLD_MB` | `5` | Octane only: memory growth per request that makes a leak signal |
+| `OWLOGS_OCTANE_BOOT_SKIP_MB` | `50` | Octane only: a worker starting a request below this has not warmed up yet, no signal |
 | `OWLOGS_FLUSH_STRATEGY` | — | `octane`, `end_of_request`, or unset (auto-detect) |
 | `OWLOGS_BATCH_SIZE` | `50` | Hard ceiling: RAM buffer is force-drained when it hits `batch_size * 2` rows (runaway-loop protection) |
-| `OWLOGS_MIN_FLUSH_INTERVAL_MS` | `500` | **Deprecated.** No longer read; kept to avoid breaking older `.env` files |
+| `OWLOGS_MIN_FLUSH_INTERVAL_MS` | `500` | **Removed.** No longer read; safe to delete from `.env` |
 
 ### Measurement
 
@@ -480,6 +483,10 @@ A non-zero `LLEN` with no ship job in the queue usually means the cache marker i
 - **No global state**: all tracing IDs live in Laravel's `Context` which is reset between requests / jobs.
 
 ---
+
+## Contributing
+
+This repository is a published copy, rewritten at each release: pull requests are not merged here. Please open an issue instead.
 
 ## License
 

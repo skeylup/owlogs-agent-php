@@ -57,6 +57,12 @@ trait BuffersAndShips
 
     private static string $dedupSuppressedKey = 'owlogs:dedup:suppressed:';
 
+    /**
+     * Encoding must never fail on what an application puts in a log call:
+     * invalid UTF-8 is substituted, NAN / INF / resources are neutralised.
+     */
+    private static int $jsonFlags = JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR;
+
     private int $batchSize;
 
     private int $maxPayloadBytes;
@@ -171,13 +177,21 @@ trait BuffersAndShips
         }
 
         $fingerprint = null;
+        $collapseKey = null;
+        $isValidationFailed = str_starts_with($message, 'validation.failed:');
 
         if ($this->dedupEnabled()) {
             $fingerprint = $this->fingerprint($levelValue, $message, $context, $extra);
+            // Rows of two executions never merge: each workflow keeps its own
+            // lines. The per-minute cap stays across them.
+            $collapseKey = $fingerprint.'|'.$this->executionKey();
 
             // Identical row already buffered this window: collapse into it.
-            if (isset($this->dedupIndex[$fingerprint])) {
-                $this->collapseInto($this->dedupIndex[$fingerprint], $datetime);
+            // `validation.failed` is never collapsed: each submit is a signal
+            // (rage submits), merging would hide the repetition. The
+            // per-fingerprint rate cap below still applies to them.
+            if (! $isValidationFailed && isset($this->dedupIndex[$collapseKey])) {
+                $this->collapseInto($this->dedupIndex[$collapseKey], $datetime);
                 $this->policy->onWrite($this);
 
                 return;
@@ -217,12 +231,12 @@ trait BuffersAndShips
             }
         }
 
-        $encoded = json_encode($row, JSON_UNESCAPED_UNICODE);
+        $encoded = json_encode($row, self::$jsonFlags);
         $this->bufferBytes += $encoded !== false ? strlen($encoded) : 0;
         $this->buffer[] = $row;
 
-        if ($fingerprint !== null) {
-            $this->dedupIndex[$fingerprint] = count($this->buffer) - 1;
+        if ($fingerprint !== null && ! $isValidationFailed) {
+            $this->dedupIndex[$collapseKey] = count($this->buffer) - 1;
         }
 
         if ($this->firstBufferedAt === null) {
@@ -267,6 +281,13 @@ trait BuffersAndShips
 
         $userId = ContextShim::getHidden('user_id');
 
+        // Guests share an empty user id: for validation failures use the IP so
+        // the per-minute rate cap is per visitor, not shared by every guest.
+        if (! is_scalar($userId) && str_starts_with($message, 'validation.failed:')) {
+            $ip = ContextShim::getHidden('ip');
+            $userId = is_scalar($ip) ? 'ip:'.$ip : null;
+        }
+
         return md5(
             $levelValue.'|'
             .$exceptionClass.'|'
@@ -281,6 +302,11 @@ trait BuffersAndShips
      * flush window: bump `count`, stamp `first_at` / `last_at` so the exact
      * spread of the collapsed occurrences survives the merge.
      */
+    private function executionKey(): string
+    {
+        return (string) ContextShim::getHidden('trace_id').'|'.(string) ContextShim::getHidden('span_id');
+    }
+
     private function collapseInto(int $index, DateTimeInterface $datetime): void
     {
         $this->buffer[$index]['count'] = (int) ($this->buffer[$index]['count'] ?? 1) + 1;
@@ -622,13 +648,13 @@ trait BuffersAndShips
 
             'duration_ms' => $contextData['duration_ms'] ?? null,
 
-            'context' => ! empty($userContext) ? json_encode($userContext, JSON_UNESCAPED_UNICODE) : null,
+            'context' => ! empty($userContext) ? json_encode($userContext, self::$jsonFlags) : null,
             // `breadcrumbs` field retired in favour of standalone auto-logs
             // tagged with the shared trace_id. Field kept on the row schema
             // for backwards-compat with the existing DB column.
             'breadcrumbs' => null,
-            'job_props' => isset($contextData['job_props']) ? json_encode($contextData['job_props'], JSON_UNESCAPED_UNICODE) : null,
-            'measures' => isset($contextData['measures']) ? json_encode($contextData['measures'], JSON_UNESCAPED_UNICODE) : null,
+            'job_props' => isset($contextData['job_props']) ? json_encode($contextData['job_props'], self::$jsonFlags) : null,
+            'measures' => isset($contextData['measures']) ? json_encode($contextData['measures'], self::$jsonFlags) : null,
             'memory_peak_mb' => null,
             'extra' => $this->buildExtra($extra, $contextData),
 
@@ -687,8 +713,8 @@ trait BuffersAndShips
         } else {
             $user = auth()->user();
             if ($user instanceof HasLogContext) {
-                $extra['user'] = $user->toLogContext();
-                $extra['user_label'] = $user->getLogContextLabel();
+                $extra['user'] = rescue(fn () => $user->toLogContext(), null, false);
+                $extra['user_label'] = rescue(fn () => $user->getLogContextLabel(), null, false);
             }
         }
 
@@ -703,7 +729,7 @@ trait BuffersAndShips
             $extra['livewire'] = ['calls' => $contextData['livewire_calls']];
         }
 
-        return empty($extra) ? null : json_encode($extra, JSON_UNESCAPED_UNICODE);
+        return empty($extra) ? null : (json_encode($extra, self::$jsonFlags) ?: null);
     }
 
     /**
@@ -714,7 +740,7 @@ trait BuffersAndShips
     {
         foreach ($context as $key => $value) {
             if ($value instanceof HasLogContext) {
-                $context[$key] = $value->toLogContext();
+                $context[$key] = rescue(fn () => $value->toLogContext(), ['_class' => get_class($value)], false);
             } elseif ($value instanceof Model) {
                 $context[$key] = ['_model' => get_class($value), 'id' => $value->getKey()];
             } elseif (is_object($value)) {

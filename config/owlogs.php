@@ -100,7 +100,6 @@ return [
         'ingest_url' => env('OWLOGS_INGEST_URL'),
         'batch_size' => env('OWLOGS_BATCH_SIZE', 50),
         'max_payload_bytes' => env('OWLOGS_MAX_PAYLOAD_BYTES', 512 * 1024),
-        'min_flush_interval_ms' => env('OWLOGS_MIN_FLUSH_INTERVAL_MS', 500),
         'compression' => env('OWLOGS_COMPRESSION', true),
         'queue' => env('OWLOGS_QUEUE', 'default'),
         'connection' => env('OWLOGS_QUEUE_CONNECTION'),
@@ -296,12 +295,24 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Breadcrumbs
+    | Octane memory tracking
     |--------------------------------------------------------------------------
+    |
+    | Under Octane, workers serve hundreds of requests: a leak piles up and
+    | ends as an OOM on an innocent endpoint. A request whose worker memory
+    | grows by more than `leak_signal_threshold_mb` logs
+    | `[octane.req.leak_signal]` (WARNING) with its `delta_mb`: Owlogs' memory
+    | tool ranks routes by these lines (`kind=leaks`). No-op without Octane.
+    |
     */
 
-    'breadcrumbs' => [
-        'enabled' => true,
+    'octane' => [
+        'memory_tracking' => env('OWLOGS_OCTANE_MEMORY_TRACKING', true),
+        // 5 MB filters out normal request churn; raise it on heavy apps.
+        'leak_signal_threshold_mb' => env('OWLOGS_OCTANE_LEAK_THRESHOLD_MB', 5),
+        // A worker that starts a request below this has not warmed up yet:
+        // its first allocations are its baseline, not a leak.
+        'boot_skip_threshold_mb' => env('OWLOGS_OCTANE_BOOT_SKIP_MB', 50),
     ],
 
     /*
@@ -552,6 +563,9 @@ return [
         'job_completed' => env('OWLOGS_AUTO_JOB_COMPLETED', true),
         'job_failed' => env('OWLOGS_AUTO_JOB_FAILED', true),
         'job_retrying' => env('OWLOGS_AUTO_JOB_RETRYING', true),
+        // The two events below only exist on recent Laravel versions (no-op otherwise).
+        'job_released_after_exception' => env('OWLOGS_AUTO_JOB_RELEASED_AFTER_EXCEPTION', true),
+        'job_timed_out' => env('OWLOGS_AUTO_JOB_TIMED_OUT', true),
 
         // Auth
         'auth_login' => env('OWLOGS_AUTO_AUTH_LOGIN', true),
@@ -594,6 +608,17 @@ return [
         // Laravel keeps in `internalDontReport`, so they never reach the log
         // stack. Server errors (5xx) are left to Laravel's own exception report.
         'middleware_rejection' => env('OWLOGS_AUTO_MIDDLEWARE_REJECTION', true),
+
+        // Form validation failures — a rejection caused by a ValidationException
+        // (and Livewire component validation) is logged as
+        // `validation.failed: <METHOD> <path>` (WARNING) with the failing field
+        // names, to spot repeated invalid submits ("rage submits") and problem
+        // fields. false falls back to the plain `http.rejected` line. These rows
+        // are never collapsed by the dedup window.
+        'validation_failed' => env('OWLOGS_AUTO_VALIDATION_FAILED', true),
+        // Include up to 2 redacted messages (200 chars) per field. false sends
+        // the field names only.
+        'validation_messages' => env('OWLOGS_AUTO_VALIDATION_MESSAGES', true),
 
         // Scheduler
         'schedule' => env('OWLOGS_AUTO_SCHEDULE', false),

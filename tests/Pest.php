@@ -101,3 +101,20 @@ function makeRemoteHandler(mixed ...$arguments): RemoteHandlerV2|RemoteHandlerV3
 {
     return monolog3() ? new RemoteHandlerV3(...$arguments) : new RemoteHandlerV2(...$arguments);
 }
+
+/**
+ * Flush the buffered records (end of request) and return what reached the
+ * store, optionally filtered on a message prefix. Call Bus::fake() first:
+ * with the sync queue the ship job would otherwise drain the store right away.
+ *
+ * @return list<array<string, mixed>>
+ */
+function flushedRows(string $prefix = ''): array
+{
+    app()->terminate();
+
+    return array_values(array_filter(
+        app(LogBufferStore::class)->drain(1000),
+        fn (array $row): bool => str_starts_with((string) ($row['message'] ?? ''), $prefix),
+    ));
+}

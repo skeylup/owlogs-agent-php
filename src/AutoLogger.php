@@ -86,7 +86,7 @@ class AutoLogger
             return;
         }
 
-        Event::listen(RouteMatched::class, function (RouteMatched $event): void {
+        $this->listen(RouteMatched::class, function (RouteMatched $event): void {
             $route = $event->route;
             $request = $event->request;
 
@@ -112,7 +112,7 @@ class AutoLogger
     private function registerJobListeners(array $config): void
     {
         if ($config['job_dispatched'] ?? false) {
-            Event::listen(JobQueued::class, function (JobQueued $event): void {
+            $this->listen(JobQueued::class, function (JobQueued $event): void {
                 $jobClass = $this->resolveJobClass($event->job);
 
                 if ($this->isInternalJob($jobClass)) {
@@ -129,7 +129,7 @@ class AutoLogger
         }
 
         if ($config['job_started'] ?? false) {
-            Event::listen(JobProcessing::class, function (JobProcessing $event): void {
+            $this->listen(JobProcessing::class, function (JobProcessing $event): void {
                 $jobClass = $event->job->resolveName();
 
                 if ($this->isInternalJob($jobClass)) {
@@ -146,7 +146,7 @@ class AutoLogger
         }
 
         if ($config['job_completed'] ?? false) {
-            Event::listen(JobProcessed::class, function (JobProcessed $event): void {
+            $this->listen(JobProcessed::class, function (JobProcessed $event): void {
                 $jobClass = $event->job->resolveName();
 
                 if ($this->isInternalJob($jobClass)) {
@@ -162,7 +162,7 @@ class AutoLogger
         }
 
         if ($config['job_failed'] ?? false) {
-            Event::listen(JobFailed::class, function (JobFailed $event): void {
+            $this->listen(JobFailed::class, function (JobFailed $event): void {
                 $jobClass = $event->job->resolveName();
 
                 if ($this->isInternalJob($jobClass)) {
@@ -178,7 +178,7 @@ class AutoLogger
                 ]);
             });
 
-            Event::listen(JobExceptionOccurred::class, function (JobExceptionOccurred $event): void {
+            $this->listen(JobExceptionOccurred::class, function (JobExceptionOccurred $event): void {
                 $jobClass = $event->job->resolveName();
 
                 if ($this->isInternalJob($jobClass)) {
@@ -195,8 +195,14 @@ class AutoLogger
         }
 
         if ($config['job_retrying'] ?? false) {
-            Event::listen(JobRetryRequested::class, function (JobRetryRequested $event): void {
-                $jobClass = $event->job->resolveName();
+            $this->listen(JobRetryRequested::class, function (JobRetryRequested $event): void {
+                // queue:retry hands over the failed-job record (a stdClass row
+                // of failed_jobs), not a Job: never call resolveName() on it.
+                $payload = json_decode((string) ($event->job->payload ?? ''), true);
+                $payload = is_array($payload) ? $payload : [];
+                // displayName may be a custom label; commandName is the real
+                // class of a job (absent for queued listeners, notifications).
+                $jobClass = (string) ($payload['data']['commandName'] ?? $payload['displayName'] ?? $payload['job'] ?? 'unknown');
 
                 if ($this->isInternalJob($jobClass)) {
                     return;
@@ -204,7 +210,48 @@ class AutoLogger
 
                 Log::channel('owlogs')?->warning('job.retrying: '.class_basename($jobClass), [
                     'job' => $jobClass,
-                    'delay' => $event->delay,
+                    'uuid' => $event->job->uuid ?? $payload['uuid'] ?? null,
+                    'queue' => $event->job->queue ?? null,
+                    'connection' => $event->job->connection ?? null,
+                ]);
+            });
+        }
+
+        // These events only exist on recent Laravel versions: guarded so older
+        // sites (8.65+) simply skip them.
+        $releasedEvent = 'Illuminate\Queue\Events\JobReleasedAfterException';
+        if (($config['job_released_after_exception'] ?? true) && class_exists($releasedEvent)) {
+            $this->listen($releasedEvent, function (object $event): void {
+                $jobClass = $event->job->resolveName();
+
+                if ($this->isInternalJob($jobClass)) {
+                    return;
+                }
+
+                Log::channel('owlogs')?->warning('job.released_after_exception: '.class_basename($jobClass), [
+                    'job' => $jobClass,
+                    'attempt' => $event->job->attempts(),
+                    'queue' => $event->job->getQueue(),
+                    'connection' => $event->connectionName,
+                    'backoff' => $event->backoff ?? null,
+                ]);
+            });
+        }
+
+        $timedOutEvent = 'Illuminate\Queue\Events\JobTimedOut';
+        if (($config['job_timed_out'] ?? true) && class_exists($timedOutEvent)) {
+            $this->listen($timedOutEvent, function (object $event): void {
+                $jobClass = $event->job->resolveName();
+
+                if ($this->isInternalJob($jobClass)) {
+                    return;
+                }
+
+                Log::channel('owlogs')?->error('job.timed_out: '.class_basename($jobClass), [
+                    'job' => $jobClass,
+                    'attempt' => $event->job->attempts(),
+                    'queue' => $event->job->getQueue(),
+                    'connection' => $event->connectionName,
                 ]);
             });
         }
@@ -215,7 +262,7 @@ class AutoLogger
     private function registerAuthListeners(array $config): void
     {
         if ($config['auth_login'] ?? false) {
-            Event::listen(Login::class, function (Login $event): void {
+            $this->listen(Login::class, function (Login $event): void {
                 Log::channel('owlogs')?->info('auth.login: '.($event->user->email ?? $event->user->getKey()), [
                     'user_id' => $event->user->getKey(),
                     'guard' => $event->guard,
@@ -227,7 +274,7 @@ class AutoLogger
         }
 
         if ($config['auth_failed'] ?? false) {
-            Event::listen(AuthFailed::class, function (AuthFailed $event): void {
+            $this->listen(AuthFailed::class, function (AuthFailed $event): void {
                 $email = $event->credentials['email'] ?? $event->credentials['username'] ?? '?';
                 Log::channel('owlogs')?->warning('auth.failed: '.$email, [
                     'guard' => $event->guard,
@@ -238,7 +285,7 @@ class AutoLogger
         }
 
         if ($config['auth_logout'] ?? false) {
-            Event::listen(Logout::class, function (Logout $event): void {
+            $this->listen(Logout::class, function (Logout $event): void {
                 Log::channel('owlogs')?->info('auth.logout: '.($event->user?->email ?? $event->user?->getKey()), [
                     'user_id' => $event->user?->getKey(),
                     'guard' => $event->guard,
@@ -247,7 +294,7 @@ class AutoLogger
         }
 
         if ($config['auth_password_reset'] ?? false) {
-            Event::listen(PasswordReset::class, function (PasswordReset $event): void {
+            $this->listen(PasswordReset::class, function (PasswordReset $event): void {
                 Log::channel('owlogs')?->info('auth.password_reset: '.($event->user->email ?? $event->user->getKey()), [
                     'user_id' => $event->user->getKey(),
                 ]);
@@ -255,7 +302,7 @@ class AutoLogger
         }
 
         if ($config['auth_verified'] ?? false) {
-            Event::listen(Verified::class, function (Verified $event): void {
+            $this->listen(Verified::class, function (Verified $event): void {
                 Log::channel('owlogs')?->info('auth.email_verified: '.($event->user->email ?? $event->user->getKey()), [
                     'user_id' => $event->user->getKey(),
                 ]);
@@ -268,7 +315,7 @@ class AutoLogger
     private function registerMailListeners(array $config): void
     {
         if ($config['mail_sent'] ?? false) {
-            Event::listen(MessageSending::class, function (MessageSending $event): void {
+            $this->listen(MessageSending::class, function (MessageSending $event): void {
                 $message = $event->message;
                 $to = $this->extractAddresses($message->getTo());
 
@@ -279,13 +326,14 @@ class AutoLogger
                 ]);
             });
 
-            Event::listen(MessageSent::class, function (MessageSent $event): void {
-                $message = $event->sent->getOriginalMessage();
+            $this->listen(MessageSent::class, function (MessageSent $event): void {
+                // Laravel 8 has no SentMessage: the event carries the message.
+                $message = isset($event->sent) ? $event->sent->getOriginalMessage() : $event->message;
                 $to = $this->extractAddresses($message->getTo());
 
                 Log::channel('owlogs')?->info('mail.sent: '.implode(', ', $to).' — '.$message->getSubject(), [
                     'to' => $to,
-                    'message_id' => $message->getHeaders()->get('Message-ID')?->getBodyAsString(),
+                    'message_id' => $this->extractMessageId($message),
                 ]);
             });
         }
@@ -296,7 +344,7 @@ class AutoLogger
     private function registerNotificationListeners(array $config): void
     {
         if ($config['notification_sent'] ?? false) {
-            Event::listen(NotificationSent::class, function (NotificationSent $event): void {
+            $this->listen(NotificationSent::class, function (NotificationSent $event): void {
                 Log::channel('owlogs')?->info('notification.sent: '.class_basename($event->notification).' via '.$event->channel, [
                     'notification' => get_class($event->notification),
                     'notifiable_type' => get_class($event->notifiable),
@@ -306,7 +354,7 @@ class AutoLogger
         }
 
         if ($config['notification_failed'] ?? false) {
-            Event::listen(NotificationFailed::class, function (NotificationFailed $event): void {
+            $this->listen(NotificationFailed::class, function (NotificationFailed $event): void {
                 Log::channel('owlogs')?->error('notification.failed: '.class_basename($event->notification).' via '.$event->channel, [
                     'notification' => get_class($event->notification),
                     'notifiable_type' => get_class($event->notifiable),
@@ -409,7 +457,7 @@ class AutoLogger
                     return;
                 }
 
-                if (Str::contains($query->sql, ['log_entries'])) {
+                if (preg_match('/\blog_entries\b/i', $query->sql) === 1) {
                     return;
                 }
 
@@ -428,7 +476,7 @@ class AutoLogger
         }
 
         if ($config['migration'] ?? false) {
-            Event::listen(MigrationEnded::class, function (MigrationEnded $event): void {
+            $this->listen(MigrationEnded::class, function (MigrationEnded $event): void {
                 Log::channel('owlogs')?->info('db.migration: '.class_basename($event->migration).' ('.$event->method.')', [
                     'migration' => get_class($event->migration),
                     'direction' => $event->method,
@@ -437,13 +485,13 @@ class AutoLogger
         }
 
         if ($config['db_transaction'] ?? false) {
-            Event::listen(TransactionCommitted::class, function (TransactionCommitted $event): void {
+            $this->listen(TransactionCommitted::class, function (TransactionCommitted $event): void {
                 Log::channel('owlogs')?->debug('db.transaction.committed', [
                     'connection' => $event->connectionName,
                 ]);
             });
 
-            Event::listen(TransactionRolledBack::class, function (TransactionRolledBack $event): void {
+            $this->listen(TransactionRolledBack::class, function (TransactionRolledBack $event): void {
                 // Surfaced as a notice — silent rollbacks are exactly what
                 // observability is supposed to catch, but they're also
                 // normal control flow in retry / advisory-lock code, so
@@ -460,19 +508,29 @@ class AutoLogger
     private function registerCacheListeners(array $config): void
     {
         if ($config['cache_miss'] ?? false) {
-            Event::listen(CacheMissed::class, function (CacheMissed $event): void {
+            $this->listen(CacheMissed::class, function (CacheMissed $event): void {
+                // The agent's own keys would log the logging, without end.
+                if (str_starts_with((string) $event->key, 'owlogs:')) {
+                    return;
+                }
+
                 Log::channel('owlogs')?->debug('cache.miss: '.$event->key, [
                     'key' => $event->key,
-                    'store' => $event->storeName,
+                    'store' => $event->storeName ?? null,
                 ]);
             });
         }
 
         if ($config['cache_hit'] ?? false) {
-            Event::listen(CacheHit::class, function (CacheHit $event): void {
+            $this->listen(CacheHit::class, function (CacheHit $event): void {
+                // The agent's own keys would log the logging, without end.
+                if (str_starts_with((string) $event->key, 'owlogs:')) {
+                    return;
+                }
+
                 Log::channel('owlogs')?->debug('cache.hit: '.$event->key, [
                     'key' => $event->key,
-                    'store' => $event->storeName,
+                    'store' => $event->storeName ?? null,
                 ]);
             });
         }
@@ -486,7 +544,7 @@ class AutoLogger
             return;
         }
 
-        Event::listen(ResponseReceived::class, function (ResponseReceived $event): void {
+        $this->listen(ResponseReceived::class, function (ResponseReceived $event): void {
             $response = $event->response;
 
             if ($response->status() < 400) {
@@ -503,7 +561,7 @@ class AutoLogger
             ]);
         });
 
-        Event::listen(ConnectionFailed::class, function (ConnectionFailed $event): void {
+        $this->listen(ConnectionFailed::class, function (ConnectionFailed $event): void {
             Log::channel('owlogs')?->error('http.connection_failed: '.$event->request->method().' '.Str::limit($event->request->url(), 80), [
                 'url' => Str::limit($event->request->url(), 200),
             ]);
@@ -518,7 +576,7 @@ class AutoLogger
             return;
         }
 
-        Event::listen(ScheduledTaskFailed::class, function (ScheduledTaskFailed $event): void {
+        $this->listen(ScheduledTaskFailed::class, function (ScheduledTaskFailed $event): void {
             $command = $event->task->command ?? $event->task->description ?? 'closure';
 
             Log::channel('owlogs')?->error('schedule.failed: '.$command.' — '.$event->exception->getMessage(), [
@@ -538,7 +596,7 @@ class AutoLogger
 
         $allowedModels = $config['model_changes_models'] ?? null;
 
-        Event::listen('eloquent.created:*', function (string $event, array $data) use ($allowedModels): void {
+        $this->listen('eloquent.created:*', function (string $event, array $data) use ($allowedModels): void {
             $model = $data[0];
             $class = get_class($model);
 
@@ -553,7 +611,7 @@ class AutoLogger
             ]);
         });
 
-        Event::listen('eloquent.updated:*', function (string $event, array $data) use ($allowedModels): void {
+        $this->listen('eloquent.updated:*', function (string $event, array $data) use ($allowedModels): void {
             $model = $data[0];
             $class = get_class($model);
 
@@ -573,7 +631,7 @@ class AutoLogger
             ]);
         });
 
-        Event::listen('eloquent.deleted:*', function (string $event, array $data) use ($allowedModels): void {
+        $this->listen('eloquent.deleted:*', function (string $event, array $data) use ($allowedModels): void {
             $model = $data[0];
             $class = get_class($model);
 
@@ -613,7 +671,7 @@ class AutoLogger
             return;
         }
 
-        Event::listen('*', function (string $eventName, array $data): void {
+        $this->listen('*', function (string $eventName, array $data): void {
             foreach (self::IGNORED_EVENT_PREFIXES as $prefix) {
                 if (str_starts_with($eventName, $prefix)) {
                     return;
@@ -707,6 +765,23 @@ class AutoLogger
 
     // ── Helpers ──────────────────────────────────────────────────────────
 
+    /**
+     * Registers a listener that can never break the application: a logging
+     * listener that throws would abort the code that fired the event (an
+     * `Artisan::call('queue:retry')`, a save, a mail). Its failure is written
+     * to PHP's error log instead, never through the owlogs channel.
+     */
+    private function listen(string $event, \Closure $listener): void
+    {
+        Event::listen($event, static function (mixed ...$args) use ($event, $listener): void {
+            try {
+                $listener(...$args);
+            } catch (\Throwable $e) {
+                error_log(sprintf('owlogs-agent: the %s listener failed: %s: %s', $event, $e::class, $e->getMessage()));
+            }
+        });
+    }
+
     private function resolveJobClass(object $job): string
     {
         if (is_string($job)) {
@@ -788,10 +863,25 @@ class AutoLogger
             return [];
         }
 
-        return array_map(
-            fn ($address) => $address->getAddress(),
-            $addresses,
-        );
+        // Symfony Mailer gives Address objects, SwiftMailer (Laravel 8) an
+        // [address => name] map.
+        $result = [];
+        foreach ($addresses as $key => $address) {
+            $result[] = is_object($address) ? $address->getAddress() : (string) $key;
+        }
+
+        return $result;
+    }
+
+    private function extractMessageId(object $message): ?string
+    {
+        $header = $message->getHeaders()->get('Message-ID');
+
+        if ($header === null) {
+            return null;
+        }
+
+        return method_exists($header, 'getBodyAsString') ? $header->getBodyAsString() : $header->getFieldBody();
     }
 
     /**

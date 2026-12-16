@@ -68,7 +68,7 @@ LUA;
 
         $encoded = [];
         foreach ($rows as $row) {
-            $json = json_encode($row, JSON_UNESCAPED_UNICODE);
+            $json = json_encode($row, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
             if ($json === false) {
                 continue;
             }

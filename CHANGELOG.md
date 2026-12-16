@@ -7,8 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Laravel 8 to 10: the context now travels with queued jobs (in their payload), so a job stays in the trace of what dispatched it.
+- Auto-log: form validation failures (HTTP and Livewire) are logged as `validation.failed: <METHOD> <path>` (WARNING) with the failing field names, redacted messages and counters, and are never collapsed by dedup. Flags `auto_log.validation_failed` (false restores `http.rejected`) and `auto_log.validation_messages`, both `true` by default.
+- Auto-log: `job.released_after_exception` (WARNING) and `job.timed_out` (ERROR) on Laravel versions that ship these events (`auto_log.job_released_after_exception`, `auto_log.job_timed_out`).
+- Octane: a request whose worker memory grows by more than `octane.leak_signal_threshold_mb` (5 MB) logs `[octane.req.leak_signal]` with `delta_mb`, for the memory tool's `kind=leaks`. `OWLOGS_OCTANE_MEMORY_TRACKING=false` turns it off.
+- Transport: every batch carries an `X-Owlogs-Batch-Id` (a hash of its rows), so a batch sent again after a timeout is not stored twice.
+- Transport: a chunk refused with `413 Payload Too Large` is sent again in two halves (down to a single row) instead of being dropped.
+- Transport: `Retry-After` (seconds or HTTP date) is honoured on `429` (the circuit re-arms after it, never later than `circuit.cooldown_s`) and on `5xx` retries (capped at 600 s); without it the existing backoff applies.
+- Transport: rows the server accepted the batch without (`rejected` in the `202` body) are reported once in the local `single` log.
+
+### Changed
+
+- Transport: on `429`, the circuit reason is the server's `error` code when it sends one (e.g. `volume_rate_limit`), `quota_exhausted` otherwise.
+- Boost skills: the `owlogs-agent` skill is split into a short `SKILL.md` and `references/` files (Measure, HasLogContext, per-layer rules), and no longer assumes the host app uses a given tenancy package or auth stack.
+
+### Removed
+
+- The `transport.min_flush_interval_ms` and `breadcrumbs.enabled` config keys: neither was read (`ship.debounce_ms` paces shipping; `Breadcrumb` is a no-op).
+
 ### Fixed
 
+- `queue:retry` stopped with `Call to undefined method stdClass::resolveName()` when `auto_log.job_retrying` was on (its default): the retry event carries the `failed_jobs` row, not a job. The job is now put back on its queue and `job.retrying` names its real class (`data.commandName`), with its `uuid`.
+- An auto-log listener that throws no longer breaks the code that fired the event: the failure goes to PHP's error log.
+- After a sync job (`dispatch_sync`, `sync` or `deferred` connection), the rest of the request was logged as that job (its `span_id`, `origin=queue`, `job_class`).
+- After `Artisan::call()` inside a request or a job, the rest of it was logged with `origin=cli`.
+- A process running several commands gave them all the same `trace_id`.
+- Identical rows of two executions (two jobs, two requests) are no longer merged into one.
+- The agent no longer crashes the application on: invalid UTF-8 or NAN in a log context, encrypted jobs (`ShouldBeEncrypted`), jobs with an uninitialized typed property, `queue:retry`, mail on Laravel 8, cache logging (endless loop on its own keys, events without `storeName`), an `AuthorizationException` on Laravel 8.
+- Rows and batches with invalid UTF-8 are no longer dropped.
+- A 429 with the circuit breaker disabled no longer re-dispatches the ship job in a loop.
+- Tables such as `blog_entries` or columns such as `jpg_url` are no longer treated as internal.
+- PostgreSQL and SQLite queries on different tables are no longer merged into one false N+1.
+- A job without properties no longer inherits the `job_props` of its dispatcher or of the previous job.
 - PHP 8.1: `BuffersAndShips` declared constants in a trait (PHP 8.2+), which is a fatal error on 8.1. They are now static properties.
 - `guzzlehttp/guzzle` is now a requirement: the agent uses Laravel's HTTP client, which Laravel 10 only suggests it for.
 - Livewire 3 (3.0 to at least 3.7) calls component hooks with three arguments: `OwlogsLivewireHook::call()` required five and threw an `ArgumentCountError` on every Livewire method call. The last two are now optional.

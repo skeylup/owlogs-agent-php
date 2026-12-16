@@ -53,7 +53,8 @@ class QueryTracker
     public function track(object $query): void
     {
         // Skip internal/system tables
-        if (Str::contains($query->sql, ['log_entries', 'log_issues', 'log_issue_occurrences', 'log_embeddings', 'pg_', 'information_schema'])) {
+        // Whole names only: `blog_entries` is an application table.
+        if (preg_match('/\b(?:log_entries|log_issues|log_issue_occurrences|log_embeddings|information_schema|pg_\w+)\b/i', $query->sql) === 1) {
             return;
         }
 
@@ -63,7 +64,7 @@ class QueryTracker
         if ($caller !== null && Str::contains($caller, ['/migrations/', 'Migration'])) {
             return;
         }
-        $normalizedSql = $this->normalizeSql($query->sql);
+        $normalizedSql = $this->normalizeSql($query->sql, $query->connectionName);
 
         ContextShim::pushHidden('measures', [
             'label' => 'db',
@@ -154,10 +155,14 @@ class QueryTracker
         return 'unknown';
     }
 
-    private function normalizeSql(string $sql): string
+    private function normalizeSql(string $sql, ?string $connection): string
     {
         $sql = preg_replace("/'.+?'/", '?', $sql);
-        $sql = preg_replace('/"[^"]+?"/', '?', $sql);
+        // Double quotes hold literals on MySQL only; elsewhere they quote
+        // identifiers, and masking them would merge different tables.
+        if (in_array(config("database.connections.{$connection}.driver"), ['mysql', 'mariadb'], true)) {
+            $sql = preg_replace('/"[^"]+?"/', '?', $sql);
+        }
         $sql = preg_replace('/\b\d+\b/', '?', $sql);
         $sql = preg_replace('/IN\s*\(\?(?:,\s*\?)*\)/i', 'IN (?)', $sql);
 

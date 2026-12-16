@@ -17,6 +17,7 @@ use Skeylup\OwlogsAgent\Compat\IdShim;
 use Skeylup\OwlogsAgent\Contracts\HasLogContext;
 use Skeylup\OwlogsAgent\Handlers\RemoteHandler;
 use Skeylup\OwlogsAgent\Support\Redactor;
+use Skeylup\OwlogsAgent\Support\ValidationFailureLogger;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
@@ -176,8 +177,8 @@ class AddLogContext
         }
 
         if ($user instanceof HasLogContext) {
-            ContextShim::addHidden('user_context', $user->toLogContext());
-            ContextShim::addHidden('user_label', $user->getLogContextLabel());
+            ContextShim::addHidden('user_context', rescue(fn () => $user->toLogContext(), null, false));
+            ContextShim::addHidden('user_label', rescue(fn () => $user->getLogContextLabel(), null, false));
         }
 
         // Duration
@@ -257,6 +258,16 @@ class AddLogContext
             return;
         }
 
+        if ($exception instanceof ValidationException && config('owlogs.auto_log.validation_failed', true)) {
+            ValidationFailureLogger::log($exception, $request->method(), $request->path(), [
+                'status' => $status,
+                'route' => $request->route()?->getName(),
+                'source' => 'http',
+            ]);
+
+            return;
+        }
+
         Log::channel('owlogs')?->{$this->levelForStatus($status)}(
             'http.rejected: '.$status.' '.$request->method().' '.$request->path().' — '.class_basename($exception),
             [
@@ -289,7 +300,8 @@ class AddLogContext
             $e instanceof HttpExceptionInterface => $e->getStatusCode(),
             $e instanceof ValidationException => $e->status,
             $e instanceof AuthenticationException => 401,
-            $e instanceof AuthorizationException => $e->status() ?? 403,
+            // status() is missing before Laravel 9.
+            $e instanceof AuthorizationException => (method_exists($e, 'status') ? $e->status() : null) ?? 403,
             $e instanceof TokenMismatchException => 419,
             default => 500,
         };
@@ -362,7 +374,7 @@ class AddLogContext
 
         $input = app(Redactor::class)->redact($input);
 
-        $json = json_encode($input, JSON_UNESCAPED_UNICODE);
+        $json = json_encode($input, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
         if ($json !== false && mb_strlen($json) > 4096) {
             $json = mb_substr($json, 0, 4096);
         }

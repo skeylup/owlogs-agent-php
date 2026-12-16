@@ -57,7 +57,7 @@ final class FileLogBufferStore implements LogBufferStore
 
             try {
                 foreach ($rows as $row) {
-                    $json = json_encode($row, JSON_UNESCAPED_UNICODE);
+                    $json = json_encode($row, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
                     if ($json === false) {
                         continue;
                     }
@@ -104,7 +104,7 @@ final class FileLogBufferStore implements LogBufferStore
 
                 $appended = [];
                 foreach ($rows as $row) {
-                    $json = json_encode($row, JSON_UNESCAPED_UNICODE);
+                    $json = json_encode($row, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
                     if ($json === false) {
                         continue;
                     }

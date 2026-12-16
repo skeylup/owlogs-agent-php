@@ -7,6 +7,7 @@ namespace Skeylup\OwlogsAgent\Jobs;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
+use Illuminate\Http\Client\Response;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Cache;
@@ -61,6 +62,12 @@ class ShipBufferedLogsJob implements ShouldQueue
     public const PENDING_CACHE_KEY = 'owlogs:ship:pending';
 
     private const DEFAULT_INGEST_URL = 'https://www.owlogs.com/api/owlogs/ingest';
+
+    /** Longest delay honoured from a Retry-After on a transient failure. */
+    private const MAX_RETRY_AFTER_S = 600;
+
+    /** Set by a 429 answer: stop posting, whatever the circuit breaker says. */
+    private bool $throttled = false;
 
     public function __construct()
     {
@@ -127,7 +134,7 @@ class ShipBufferedLogsJob implements ShouldQueue
 
             $this->sendAll($rows, $store);
 
-            if ($store->size() > 0 && ! IngestCircuit::isTripped()) {
+            if ($store->size() > 0 && ! $this->throttled && ! IngestCircuit::isTripped()) {
                 $this->scheduleFollowUp();
             }
         });
@@ -276,19 +283,22 @@ class ShipBufferedLogsJob implements ShouldQueue
 
         $chunks = $this->chunkBySize($rows, $maxBytes);
 
-        foreach ($chunks as $index => $chunk) {
+        while ($chunks !== []) {
             // If a previous chunk in this job tripped the circuit, stop
             // iterating — requeue the unsent remainder so it survives the
             // cooldown (FIFO cap + stale filter bound the backlog) instead
             // of POSTing more doomed chunks or wiping the spool.
-            if (IngestCircuit::isTripped()) {
-                $this->requeueChunks(array_slice($chunks, $index), $store);
+            if ($this->throttled || IngestCircuit::isTripped()) {
+                $this->requeueChunks($chunks, $store);
 
                 return;
             }
 
             try {
-                $this->sendChunk($chunk, $apiKey, $store);
+                // A chunk too large for the server (413) comes back as two
+                // halves, sent next in its place.
+                $halves = $this->sendChunk($chunks[0], $apiKey, $store);
+                $chunks = array_merge($halves, array_slice($chunks, 1));
             } catch (Throwable $e) {
                 // Transient failure (5xx / timeout / network): sendChunk has
                 // released the job for a retry, or is re-throwing on the final
@@ -299,7 +309,7 @@ class ShipBufferedLogsJob implements ShouldQueue
                 // Requeue the unsent tail so the retry reships it. The 429/403
                 // paths handle their own spool and return without throwing, so
                 // they never reach here (no double-requeue).
-                $this->requeueChunks(array_slice($chunks, $index), $store);
+                $this->requeueChunks($chunks, $store);
 
                 throw $e;
             }
@@ -333,10 +343,15 @@ class ShipBufferedLogsJob implements ShouldQueue
     }
 
     /**
+     * POST one chunk. Returns its two halves when the server finds it too
+     * large (413) and it can still be split, an empty list otherwise.
+     *
      * @param  list<array<string, mixed>>  $chunk
+     * @return list<list<array<string, mixed>>>
      */
-    private function sendChunk(array $chunk, string $apiKey, LogBufferStore $store): void
+    private function sendChunk(array $chunk, string $apiKey, LogBufferStore $store): array
     {
+        $retryAfter = null;
         $timeout = (int) config('owlogs.transport.timeout_s', 30);
         $compression = (bool) config('owlogs.transport.compression', true);
         $url = (string) (config('owlogs.transport.ingest_url') ?: self::DEFAULT_INGEST_URL);
@@ -348,10 +363,14 @@ class ShipBufferedLogsJob implements ShouldQueue
             'User-Agent' => 'owlogs-agent/1.0',
         ];
 
-        $body = json_encode(['logs' => $chunk], JSON_UNESCAPED_UNICODE);
+        $body = json_encode(['logs' => $chunk], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
         if ($body === false) {
-            return;
+            return [];
         }
+
+        // The same rows always give the same id: the server stores a batch
+        // sent again (after a timeout, a released retry) only once.
+        $headers['X-Owlogs-Batch-Id'] = hash('sha256', $body);
 
         if ($compression) {
             $body = gzencode($body, 6);
@@ -365,10 +384,19 @@ class ShipBufferedLogsJob implements ShouldQueue
                 ->post($url);
 
             if ($response->successful()) {
-                return;
+                $this->reportRejectedRows($response);
+
+                return [];
             }
 
             $status = $response->status();
+            $retryAfter = self::retryAfterSeconds($response->header('Retry-After'));
+
+            if ($status === 413 && count($chunk) > 1) {
+                $half = intdiv(count($chunk), 2);
+
+                return [array_slice($chunk, 0, $half), array_slice($chunk, $half)];
+            }
 
             // 403 (no plan) is fatal at the tenant level and needs a human
             // to fix (subscribe) — retrying just burns CPU for the same
@@ -379,7 +407,7 @@ class ShipBufferedLogsJob implements ShouldQueue
                 $store->clear();
                 $this->fail(new \RuntimeException('Owlogs subscription required: '.$response->body()));
 
-                return;
+                return [];
             }
 
             // 429 (quota exhausted) is temporary — the server sheds
@@ -388,24 +416,81 @@ class ShipBufferedLogsJob implements ShouldQueue
             // KEEP the spool: the failed chunk goes back onto the store and
             // ships once the cooldown elapses, bounded by the FIFO cap and
             // the `buffer.retry_max_age_s` stale filter.
+            // A per-minute rate limit says how long to wait (Retry-After):
+            // the circuit then re-arms after that delay, not the full cooldown.
             if ($status === 429) {
-                IngestCircuit::trip(429, 'quota_exhausted');
+                $reason = $response->json('error');
+                IngestCircuit::trip(429, is_string($reason) && $reason !== '' ? $reason : 'quota_exhausted', $retryAfter);
+                // With the circuit disabled (or the Cache down) nothing else
+                // stops an immediate follow-up job from hammering the server.
+                $this->throttled = true;
                 $this->requeueChunks([$chunk], $store);
                 $this->fail(new \RuntimeException('Owlogs quota exhausted: '.$response->body()));
 
-                return;
+                return [];
             }
 
             if ($status >= 400 && $status < 500) {
                 $this->fail(new \RuntimeException("Owlogs ingestion rejected with status {$status}: ".$response->body()));
 
-                return;
+                return [];
             }
 
             throw new \RuntimeException("Owlogs ingestion failed with status {$status}");
         } catch (Throwable $e) {
-            $this->handleTransientFailure($e);
+            $this->handleTransientFailure($e, $retryAfter);
         }
+
+        return [];
+    }
+
+    /**
+     * Seconds to wait from a Retry-After header (delay in seconds or HTTP
+     * date), null when absent or unreadable.
+     */
+    private static function retryAfterSeconds(?string $header): ?int
+    {
+        $header = trim((string) $header);
+        if ($header === '') {
+            return null;
+        }
+
+        if (ctype_digit($header)) {
+            return (int) $header;
+        }
+
+        $at = strtotime($header);
+
+        return $at === false ? null : max(0, $at - time());
+    }
+
+    /**
+     * The server accepted the batch but set some rows aside (invalid
+     * timestamp, empty message…): say so once in the local log, without
+     * shipping that warning back to Owlogs.
+     */
+    private function reportRejectedRows(Response $response): void
+    {
+        try {
+            $rejected = $response->json('rejected');
+        } catch (Throwable) {
+            return;
+        }
+
+        if (! is_array($rejected) || $rejected === []) {
+            return;
+        }
+
+        RemoteHandler::suppressedWhile(function () use ($rejected): void {
+            try {
+                logger()->channel('single')->warning('Owlogs rejected some rows of a batch', [
+                    'rejected' => count($rejected),
+                    'first' => $rejected[array_key_first($rejected)],
+                ]);
+            } catch (Throwable) {
+                // best-effort
+            }
+        });
     }
 
     /**
@@ -417,14 +502,17 @@ class ShipBufferedLogsJob implements ShouldQueue
      * `$tries` does the original exception bubble up so Laravel marks the
      * job as failed and invokes {@see self::failed()}.
      */
-    private function handleTransientFailure(Throwable $e): void
+    private function handleTransientFailure(Throwable $e, ?int $retryAfter = null): void
     {
         if ($this->attempts() >= $this->tries) {
             // Last attempt — let it propagate so failed() fires.
             throw $e;
         }
 
-        $delay = $this->backoff[$this->attempts() - 1] ?? 60;
+        // A 503 with Retry-After (deploy, back-pressure) says when to come back.
+        $delay = $retryAfter !== null
+            ? max(1, min($retryAfter, self::MAX_RETRY_AFTER_S))
+            : ($this->backoff[$this->attempts() - 1] ?? 60);
 
         try {
             logger()->channel('single')->warning(
@@ -460,7 +548,7 @@ class ShipBufferedLogsJob implements ShouldQueue
         $currentBytes = 0;
 
         foreach ($rows as $row) {
-            $encoded = json_encode($row, JSON_UNESCAPED_UNICODE);
+            $encoded = json_encode($row, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
             $size = $encoded !== false ? strlen($encoded) : 0;
 
             if ($current !== [] && $currentBytes + $size > $maxBytes) {

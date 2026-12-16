@@ -11,6 +11,8 @@ use Illuminate\Console\Events\ScheduledTaskFinished;
 use Illuminate\Console\Events\ScheduledTaskSkipped;
 use Illuminate\Console\Events\ScheduledTaskStarting;
 use Illuminate\Contracts\Http\Kernel;
+use Illuminate\Queue\Events\JobExceptionOccurred;
+use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Support\Facades\Auth;
@@ -19,6 +21,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
+use Laravel\Octane\Events\RequestReceived;
 use Laravel\Octane\Events\RequestTerminated;
 use Laravel\Octane\Events\TaskTerminated;
 use Laravel\Octane\Events\WorkerStarting;
@@ -37,6 +40,7 @@ use Skeylup\OwlogsAgent\Flushing\RuntimeDetector;
 use Skeylup\OwlogsAgent\GraphQL\OwlogsLighthouseListener;
 use Skeylup\OwlogsAgent\Handlers\RemoteHandlerInterface;
 use Skeylup\OwlogsAgent\Handlers\RemoteLogChannel;
+use Skeylup\OwlogsAgent\Listeners\TrackOctaneMemoryDelta;
 use Skeylup\OwlogsAgent\Livewire\OwlogsLivewireHook;
 use Skeylup\OwlogsAgent\Middleware\AddLogContext;
 use Skeylup\OwlogsAgent\Support\Redactor;
@@ -122,6 +126,9 @@ class OwlogsAgentServiceProvider extends ServiceProvider
         $this->registerScheduleContext();
         $this->registerAutoInstrumentation();
         $this->registerAutoLogger();
+        // After the auto logger: its job.completed / job.failed rows belong
+        // to the job, and are written before the caller's context comes back.
+        $this->registerSyncJobRestore();
         $this->registerGraphqlHook();
         $this->registerFlushHooks();
 
@@ -176,6 +183,86 @@ class OwlogsAgentServiceProvider extends ServiceProvider
     }
 
     /**
+     * Carry the agent's context with queued jobs where Laravel has no Context
+     * (before 11). Registered before the other job listeners, so that they all
+     * see the job's context.
+     */
+    private function registerPolyfillPropagation(): void
+    {
+        if (ContextShim::available()) {
+            return;
+        }
+
+        Queue::createPayloadUsing(static fn (): array => [ContextShim::PAYLOAD_KEY => ContextShim::dehydrate()]);
+
+        Event::listen(JobProcessing::class, static function (JobProcessing $event): void {
+            ContextShim::hydrate((array) ($event->job->payload()[ContextShim::PAYLOAD_KEY] ?? []));
+        });
+    }
+
+    /**
+     * A job that runs inside its caller's process (sync, deferred) takes over
+     * the context, and Laravel does not give it back: without this, the rest of
+     * the request would be logged as that job.
+     */
+    private function registerSyncJobRestore(): void
+    {
+        if (! config('owlogs.queue.enabled', true)) {
+            return;
+        }
+
+        /** @var array<string, array<string, mixed>> $callers keyed by job uuid */
+        $callers = [];
+
+        // Runs when the payload is built, right before the job starts.
+        Queue::createPayloadUsing(static function ($connection, $queue, array $payload) use (&$callers): array {
+            $driver = config('queue.connections.'.$connection.'.driver');
+
+            if (isset($payload['uuid']) && in_array($driver, ['sync', 'deferred'], true)) {
+                $callers[$payload['uuid']] = ContextShim::snapshot();
+            }
+
+            return [];
+        });
+
+        $restore = static function (object $event) use (&$callers): void {
+            $uuid = $event->job->payload()['uuid'] ?? null;
+
+            if ($uuid !== null && isset($callers[$uuid])) {
+                ContextShim::restore($callers[$uuid]);
+                unset($callers[$uuid]);
+            }
+        };
+
+        Event::listen(JobProcessed::class, $restore);
+
+        // A thrown failure skips JobProcessed. JobFailed alone is not the end
+        // of the job: $this->fail() fires it while handle() still runs.
+        $thrown = [];
+        Event::listen(JobExceptionOccurred::class, static function (JobExceptionOccurred $event) use (&$thrown): void {
+            $uuid = $event->job->payload()['uuid'] ?? null;
+
+            if ($uuid !== null) {
+                $thrown[$uuid] = true;
+            }
+        });
+        Event::listen(JobFailed::class, static function (JobFailed $event) use (&$thrown, $restore): void {
+            $uuid = $event->job->payload()['uuid'] ?? null;
+
+            if ($uuid !== null && isset($thrown[$uuid])) {
+                unset($thrown[$uuid]);
+                $restore($event);
+            }
+        });
+
+        // Fires once the job is over, however it ended (recent Laravel only).
+        $attempted = 'Illuminate\Queue\Events\JobAttempted';
+        if (class_exists($attempted)) {
+            Event::listen($attempted, $restore);
+        }
+    }
+
+    /**
      * Register context enrichment for queue jobs.
      */
     private function registerQueueContext(): void
@@ -184,10 +271,11 @@ class OwlogsAgentServiceProvider extends ServiceProvider
             return;
         }
 
-        // $context is Illuminate\Log\Context\Repository on Laravel 11+ (the
-        // only Laravel version where ContextShim::hydrated actually invokes
-        // the callback). Untyped here so the class doesn't have to resolve at
-        // parse time on L9/L10 where Repository does not exist.
+        $this->registerPolyfillPropagation();
+
+        // $context is Illuminate\Log\Context\Repository on Laravel 11+ and the
+        // ContextShim before that. Untyped so the class doesn't have to resolve
+        // at parse time where Repository does not exist.
         ContextShim::hydrated(function ($context): void {
             $fields = config('owlogs.fields', []);
 
@@ -235,6 +323,9 @@ class OwlogsAgentServiceProvider extends ServiceProvider
             // same worker can survive if the payload omits those keys.
             ContextShim::forgetHidden('measures');
             ContextShim::forgetHidden('breadcrumbs');
+            // Only set below when the job has public properties: without this
+            // a job without any would carry its dispatcher's or predecessor's.
+            ContextShim::forgetHidden('job_props');
 
             $queueFields = config('owlogs.queue.fields', []);
 
@@ -280,6 +371,8 @@ class OwlogsAgentServiceProvider extends ServiceProvider
     private function registerFlushHooks(): void
     {
         if (RuntimeDetector::isOctane()) {
+            // Before the flush hooks: the leak line ships at the same boundary.
+            $this->registerOctaneMemoryTracking();
             $this->registerOctaneFlushHooks();
 
             return;
@@ -288,6 +381,19 @@ class OwlogsAgentServiceProvider extends ServiceProvider
         $this->app->terminating(function (): void {
             $this->onRequestBoundary();
         });
+    }
+
+    private function registerOctaneMemoryTracking(): void
+    {
+        if (! config('owlogs.octane.memory_tracking', true)
+            || ! class_exists(RequestReceived::class)
+            || ! class_exists(RequestTerminated::class)) {
+            return;
+        }
+
+        $tracker = new TrackOctaneMemoryDelta;
+        Event::listen(RequestReceived::class, fn (object $event) => $tracker->whenReceived($event));
+        Event::listen(RequestTerminated::class, fn (object $event) => $tracker->whenTerminated($event));
     }
 
     private function registerOctaneFlushHooks(): void
@@ -388,15 +494,26 @@ class OwlogsAgentServiceProvider extends ServiceProvider
         }
 
         $ignore = ['schedule:run', 'schedule:finish', 'package:discover', 'queue:work', 'queue:listen', 'pail'];
-        $startTime = null;
+        // One entry per running command: what it was called from, and when.
+        $running = [];
+        // The trace of the last command that nothing had called.
+        $finishedTrace = null;
 
-        Event::listen(CommandStarting::class, function (CommandStarting $event) use ($ignore, &$startTime): void {
+        Event::listen(CommandStarting::class, function (CommandStarting $event) use ($ignore, &$running, &$finishedTrace): void {
             if (in_array($event->command, $ignore, true)) {
                 return;
             }
 
             $fields = config('owlogs.fields', []);
-            $startTime = hrtime(true);
+
+            // A process running several commands: each starts its own trace.
+            if ($running === [] && $finishedTrace !== null && ContextShim::getHidden('trace_id') === $finishedTrace) {
+                foreach (['trace_id', 'span_id', 'user_id', 'command_args'] as $key) {
+                    ContextShim::forgetHidden($key);
+                }
+            }
+
+            $running[] = [$event->command, ContextShim::snapshot(), hrtime(true)];
 
             if ($fields['trace_id'] ?? true) {
                 ContextShim::addHiddenIf('trace_id', IdShim::ulid());
@@ -452,11 +569,21 @@ class OwlogsAgentServiceProvider extends ServiceProvider
             }
         });
 
-        Event::listen(CommandFinished::class, function (CommandFinished $event) use ($ignore, &$startTime): void {
-            if (in_array($event->command, $ignore, true) || $startTime === null) {
+        Event::listen(CommandFinished::class, function (CommandFinished $event) use ($ignore, &$running, &$finishedTrace): void {
+            if (in_array($event->command, $ignore, true)) {
                 return;
             }
 
+            // A command that threw never finishes: drop what it left above the
+            // one that does.
+            $names = array_column($running, 0);
+            $at = array_search($event->command, array_reverse($names, true), true);
+
+            if ($at === false) {
+                return;
+            }
+
+            [, $caller, $startTime] = array_splice($running, $at)[0];
             $fields = config('owlogs.fields', []);
 
             if ($fields['duration_ms'] ?? true) {
@@ -470,9 +597,18 @@ class OwlogsAgentServiceProvider extends ServiceProvider
                 ]);
             }
 
-            $startTime = null;
-
             $this->onRequestBoundary();
+
+            // Called from a request, a job or another command: that execution
+            // goes on. Otherwise the context stays for what the process still
+            // logs while ending.
+            if ($running !== [] || in_array($caller['origin'] ?? null, ['http', 'queue', 'schedule'], true)) {
+                ContextShim::restore($caller);
+
+                return;
+            }
+
+            $finishedTrace = ContextShim::getHidden('trace_id');
 
             foreach (['measures', 'breadcrumbs'] as $key) {
                 ContextShim::forgetHidden($key);
@@ -650,11 +786,23 @@ class OwlogsAgentServiceProvider extends ServiceProvider
     private function addJobProperties(JobProcessing $event): void
     {
         $payload = $event->job->payload();
-        $command = isset($payload['data']['command'])
-            ? unserialize($payload['data']['command'])
-            : null;
+        $serialized = $payload['data']['command'] ?? null;
 
-        if ($command === null || $command === false) {
+        // An encrypted job (ShouldBeEncrypted) is not a serialized object:
+        // leave it alone, its properties are meant to stay private.
+        if (! is_string($serialized) || ! str_starts_with($serialized, 'O:')) {
+            return;
+        }
+
+        try {
+            $command = unserialize($serialized);
+        } catch (\Throwable) {
+            // E.g. a model deleted since dispatch: the job itself decides
+            // what to do (deleteWhenMissingModels), not this listener.
+            return;
+        }
+
+        if (! is_object($command)) {
             return;
         }
 
@@ -672,7 +820,7 @@ class OwlogsAgentServiceProvider extends ServiceProvider
         foreach ($reflection->getProperties(\ReflectionProperty::IS_PUBLIC) as $property) {
             $name = $property->getName();
 
-            if (in_array($name, $skipProperties, true)) {
+            if (in_array($name, $skipProperties, true) || ! $property->isInitialized($command)) {
                 continue;
             }
 
