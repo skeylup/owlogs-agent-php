@@ -45,6 +45,7 @@ use Skeylup\OwlogsAgent\Livewire\OwlogsLivewireHook;
 use Skeylup\OwlogsAgent\Middleware\AddLogContext;
 use Skeylup\OwlogsAgent\Support\Redactor;
 use Skeylup\OwlogsAgent\Support\Sampler;
+use Skeylup\OwlogsAgent\Support\UnitOfWork;
 use Skeylup\OwlogsAgent\Transport\FileLogBufferStore;
 use Skeylup\OwlogsAgent\Transport\InMemoryLogBufferStore;
 use Skeylup\OwlogsAgent\Transport\LogBufferStore;
@@ -52,6 +53,12 @@ use Skeylup\OwlogsAgent\Transport\RedisLogBufferStore;
 
 class OwlogsAgentServiceProvider extends ServiceProvider
 {
+    /** @var array<int, array{int, int, bool}> running jobs: unit, start, nested */
+    private array $jobUnits = [];
+
+    /** @var array<string, array<string, mixed>> caller context of a sync job, by job uuid */
+    private array $syncCallers = [];
+
     public function register(): void
     {
         $this->mergeConfigFrom(
@@ -107,6 +114,9 @@ class OwlogsAgentServiceProvider extends ServiceProvider
         // config('owlogs.sampling') lazily per call.
         $this->app->singleton(Redactor::class, static fn (): Redactor => new Redactor);
         $this->app->singleton(Sampler::class, static fn (): Sampler => new Sampler);
+
+        // An instance, so that an Octane sandbox shares it with the listeners.
+        $this->app->instance(UnitOfWork::class, new UnitOfWork);
     }
 
     public function boot(): void
@@ -123,11 +133,13 @@ class OwlogsAgentServiceProvider extends ServiceProvider
 
         $this->registerQueueContext();
         $this->registerCommandContext();
-        $this->registerScheduleContext();
         $this->registerAutoInstrumentation();
         $this->registerAutoLogger();
-        // After the auto logger: its job.completed / job.failed rows belong
-        // to the job, and are written before the caller's context comes back.
+        // After the auto logger: its job.completed / job.failed /
+        // schedule.failed rows belong to the unit, and are written before it
+        // is amended, flushed and the caller's context comes back.
+        $this->registerScheduleContext();
+        $this->registerJobBoundary();
         $this->registerSyncJobRestore();
         $this->registerGraphqlHook();
         $this->registerFlushHooks();
@@ -211,26 +223,32 @@ class OwlogsAgentServiceProvider extends ServiceProvider
             return;
         }
 
-        /** @var array<string, array<string, mixed>> $callers keyed by job uuid */
-        $callers = [];
-
         // Runs when the payload is built, right before the job starts.
-        Queue::createPayloadUsing(static function ($connection, $queue, array $payload) use (&$callers): array {
-            $driver = config('queue.connections.'.$connection.'.driver');
-
-            if (isset($payload['uuid']) && in_array($driver, ['sync', 'deferred'], true)) {
-                $callers[$payload['uuid']] = ContextShim::snapshot();
+        Queue::createPayloadUsing(function ($connection, $queue, array $payload): array {
+            if (isset($payload['uuid']) && $this->runsInCaller((string) $connection)) {
+                $this->syncCallers[$payload['uuid']] = ContextShim::snapshot();
             }
 
             return [];
         });
 
-        $restore = static function (object $event) use (&$callers): void {
+        $restore = function (object $event): void {
             $uuid = $event->job->payload()['uuid'] ?? null;
 
-            if ($uuid !== null && isset($callers[$uuid])) {
-                ContextShim::restore($callers[$uuid]);
-                unset($callers[$uuid]);
+            if ($uuid === null || ! isset($this->syncCallers[$uuid])) {
+                return;
+            }
+
+            // Inside another unit, what the job measured stays in it.
+            $measures = $this->app->make(UnitOfWork::class)->active()
+                ? ContextShim::getHidden('measures')
+                : null;
+
+            ContextShim::restore($this->syncCallers[$uuid]);
+            unset($this->syncCallers[$uuid]);
+
+            if ($measures !== null) {
+                ContextShim::addHidden('measures', $measures);
             }
         };
 
@@ -292,6 +310,11 @@ class OwlogsAgentServiceProvider extends ServiceProvider
                 $context->addHidden('span_id', IdShim::ulid());
             }
 
+            // Dispatched from outside any trace: the job starts one.
+            if (($fields['trace_id'] ?? true) && ! $context->hasHidden('trace_id')) {
+                $context->addHidden('trace_id', IdShim::ulid());
+            }
+
             if ($fields['origin'] ?? true) {
                 $context->addHidden('origin', 'queue');
             }
@@ -318,11 +341,29 @@ class OwlogsAgentServiceProvider extends ServiceProvider
         });
 
         Queue::before(function (JobProcessing $event): void {
-            // Defensive clear: Laravel hydrates Context from the job payload,
-            // but measures/breadcrumbs pushed during a previous job on the
-            // same worker can survive if the payload omits those keys.
-            ContextShim::forgetHidden('measures');
-            ContextShim::forgetHidden('breadcrumbs');
+            $units = $this->app->make(UnitOfWork::class);
+            $nested = $units->active() && $this->runsInCaller($event->connectionName);
+
+            if (! $nested) {
+                $units->reset();
+                // Defensive clear: Laravel hydrates Context from the job payload,
+                // but measures/breadcrumbs pushed during a previous job on the
+                // same worker can survive if the payload omits those keys.
+                ContextShim::forgetHidden('measures');
+                ContextShim::forgetHidden('breadcrumbs');
+            } else {
+                // The job's context replaced the caller's: take its measures
+                // back, the job records into them.
+                $uuid = $event->job->payload()['uuid'] ?? null;
+
+                if ($uuid !== null && isset($this->syncCallers[$uuid]['measures'])) {
+                    ContextShim::addHidden('measures', $this->syncCallers[$uuid]['measures']);
+                }
+            }
+
+            $this->jobUnits[spl_object_id($event->job)] = [$units->begin('job'), hrtime(true), $nested];
+            // The dispatcher's duration is not the job's.
+            ContextShim::forgetHidden('duration_ms');
             // Only set below when the job has public properties: without this
             // a job without any would carry its dispatcher's or predecessor's.
             ContextShim::forgetHidden('job_props');
@@ -347,13 +388,104 @@ class OwlogsAgentServiceProvider extends ServiceProvider
 
             $this->addJobProperties($event);
         });
+    }
 
-        // Job-boundary flush: delegates to the active FlushPolicy so the
-        // Octane batch window is respected under Octane (task workers) and
-        // classic workers force-flush via EndOfRequestPolicy.
-        Queue::after(function (JobProcessed $event): void {
-            $this->onRequestBoundary();
+    /** A sync or deferred job runs inside the process of what dispatched it. */
+    private function runsInCaller(string $connection): bool
+    {
+        return in_array(config('queue.connections.'.$connection.'.driver'), ['sync', 'deferred'], true);
+    }
+
+    /**
+     * End the job's unit once every row about it is written, however it ended.
+     * The outermost unit is amended, then flushed (FlushPolicy: the Octane
+     * batch window is respected, classic workers force-flush).
+     */
+    private function registerJobBoundary(): void
+    {
+        if (! config('owlogs.queue.enabled', true)) {
+            return;
+        }
+
+        Event::listen(JobProcessed::class, function (JobProcessed $event): void {
+            $this->endJob($event->job, true);
         });
+
+        // A thrown failure skips JobProcessed. A worker ends with JobAttempted
+        // (missing on old Laravel); a sync job with the JobFailed that follows
+        // the exception.
+        $attempted = 'Illuminate\Queue\Events\JobAttempted';
+        $hasAttempted = class_exists($attempted);
+        $thrown = [];
+
+        Event::listen(JobExceptionOccurred::class, function (JobExceptionOccurred $event) use (&$thrown, $hasAttempted): void {
+            if (! $this->runsInCaller($event->connectionName)) {
+                if (! $hasAttempted) {
+                    $this->endJob($event->job, false);
+                }
+            } elseif ($event->job->hasFailed()) {
+                // It called fail() before throwing: no JobFailed will follow.
+                $this->endJob($event->job, false);
+            } else {
+                $thrown[spl_object_id($event->job)] = true;
+            }
+        });
+
+        Event::listen(JobFailed::class, function (JobFailed $event) use (&$thrown): void {
+            if (isset($thrown[spl_object_id($event->job)])) {
+                unset($thrown[spl_object_id($event->job)]);
+                $this->endJob($event->job, false);
+            }
+        });
+
+        if ($hasAttempted) {
+            Event::listen($attempted, function (object $event): void {
+                $this->endJob($event->job, false);
+            });
+        }
+    }
+
+    private function endJob(object $job, bool $succeeded): void
+    {
+        $id = spl_object_id($job);
+
+        if (! isset($this->jobUnits[$id])) {
+            return;
+        }
+
+        [$unit, $startedAt, $nested] = $this->jobUnits[$id];
+        unset($this->jobUnits[$id]);
+
+        $units = $this->app->make(UnitOfWork::class);
+        // A queued job is its own unit, whatever the worker command around it.
+        $outermost = $units->end($unit) || ! $nested;
+
+        // The agent's own jobs and plumbing are not units worth measuring.
+        $name = $job->resolveName();
+        $internal = $this->app->make(AutoLogger::class)->isInternalJob($name);
+
+        if (! $internal) {
+            $units->measure('job', $startedAt, ['job' => $name], $outermost);
+        }
+
+        if (! $outermost) {
+            $units->nestedBoundary();
+
+            return;
+        }
+
+        if (! $internal) {
+            $units->record();
+        }
+
+        $this->onRequestBoundary();
+
+        // After a failure they stay, for the report() the worker writes next;
+        // the next job clears them.
+        if ($succeeded) {
+            ContextShim::forgetHidden('measures');
+            ContextShim::forgetHidden('duration_ms');
+        }
     }
 
     /**
@@ -469,19 +601,7 @@ class OwlogsAgentServiceProvider extends ServiceProvider
      */
     private function resolveRemoteHandler(): ?RemoteHandlerInterface
     {
-        try {
-            $channel = app('log')->channel('owlogs');
-            $monolog = $channel->getLogger();
-            foreach ($monolog->getHandlers() as $handler) {
-                if ($handler instanceof RemoteHandlerInterface) {
-                    return $handler;
-                }
-            }
-        } catch (\Throwable) {
-            // Channel may not exist in all configurations.
-        }
-
-        return null;
+        return UnitOfWork::handler();
     }
 
     /**
@@ -513,7 +633,8 @@ class OwlogsAgentServiceProvider extends ServiceProvider
                 }
             }
 
-            $running[] = [$event->command, ContextShim::snapshot(), hrtime(true)];
+            $unit = $this->app->make(UnitOfWork::class)->begin('command');
+            $running[] = [$event->command, ContextShim::snapshot(), hrtime(true), $unit];
 
             if ($fields['trace_id'] ?? true) {
                 ContextShim::addHiddenIf('trace_id', IdShim::ulid());
@@ -583,27 +704,30 @@ class OwlogsAgentServiceProvider extends ServiceProvider
                 return;
             }
 
-            [, $caller, $startTime] = array_splice($running, $at)[0];
-            $fields = config('owlogs.fields', []);
+            [, $caller, $startTime, $unit] = array_splice($running, $at)[0];
 
-            if ($fields['duration_ms'] ?? true) {
-                $durationMs = (int) round((hrtime(true) - $startTime) / 1_000_000);
-                ContextShim::addHidden('duration_ms', $durationMs);
+            $units = $this->app->make(UnitOfWork::class);
+            $outermost = $units->end($unit);
+            $units->measure('command', $startTime, ['command' => $event->command], $outermost);
 
-                ContextShim::pushHidden('measures', [
-                    'label' => 'command',
-                    'duration_ms' => (float) $durationMs,
-                    'meta' => ['command' => $event->command],
-                ]);
+            if ($outermost) {
+                $units->record();
+                $this->onRequestBoundary();
+            } else {
+                $units->nestedBoundary();
             }
-
-            $this->onRequestBoundary();
 
             // Called from a request, a job or another command: that execution
             // goes on. Otherwise the context stays for what the process still
             // logs while ending.
-            if ($running !== [] || in_array($caller['origin'] ?? null, ['http', 'queue', 'schedule'], true)) {
+            if (! $outermost || $running !== [] || in_array($caller['origin'] ?? null, ['http', 'queue', 'schedule'], true)) {
+                // Nested: what the command measured stays in the caller's.
+                $measures = $outermost ? null : ContextShim::getHidden('measures');
                 ContextShim::restore($caller);
+
+                if ($measures !== null) {
+                    ContextShim::addHidden('measures', $measures);
+                }
 
                 return;
             }
@@ -629,13 +753,17 @@ class OwlogsAgentServiceProvider extends ServiceProvider
             return;
         }
 
-        $startTime = null;
+        // The running task: its start, its unit and the context it was run from.
+        $running = null;
 
-        Event::listen(ScheduledTaskStarting::class, function (ScheduledTaskStarting $event) use (&$startTime): void {
+        Event::listen(ScheduledTaskStarting::class, function (ScheduledTaskStarting $event) use (&$running): void {
             $fields = config('owlogs.fields', []);
-            $startTime = hrtime(true);
+            $units = $this->app->make(UnitOfWork::class);
+            $nested = $units->active();
+            $running = [hrtime(true), $units->begin('scheduled_task'), ContextShim::snapshot()];
 
-            if ($fields['trace_id'] ?? true) {
+            // Run from a request or a command: stays in its trace.
+            if (($fields['trace_id'] ?? true) && ! ($nested && ContextShim::hasHidden('trace_id'))) {
                 ContextShim::addHidden('trace_id', IdShim::ulid());
             }
 
@@ -667,22 +795,33 @@ class OwlogsAgentServiceProvider extends ServiceProvider
             ContextShim::addHidden('scheduled_task', $event->task->getSummaryForDisplay());
         });
 
-        $cleanup = function ($event) use (&$startTime): void {
-            $fields = config('owlogs.fields', []);
-
-            if (($fields['duration_ms'] ?? true) && $startTime !== null) {
-                $durationMs = (int) round((hrtime(true) - $startTime) / 1_000_000);
-                ContextShim::addHidden('duration_ms', $durationMs);
-
-                ContextShim::pushHidden('measures', [
-                    'label' => 'scheduled_task',
-                    'duration_ms' => (float) $durationMs,
-                    'meta' => ['task' => $event->task->getSummaryForDisplay()],
-                ]);
+        $cleanup = function ($event) use (&$running): void {
+            // A skipped task never started, and a failed exit code is reported
+            // after the task finished.
+            if ($running === null) {
+                return;
             }
 
-            $startTime = null;
+            [$startTime, $unit, $caller] = $running;
+            $running = null;
 
+            $units = $this->app->make(UnitOfWork::class);
+            $outermost = $units->end($unit);
+            $units->measure('scheduled_task', $startTime, ['task' => $event->task->getSummaryForDisplay()], $outermost);
+
+            if (! $outermost) {
+                $units->nestedBoundary();
+                $measures = ContextShim::getHidden('measures');
+                ContextShim::restore($caller);
+
+                if ($measures !== null) {
+                    ContextShim::addHidden('measures', $measures);
+                }
+
+                return;
+            }
+
+            $units->record();
             $this->onRequestBoundary();
 
             foreach (['trace_id', 'span_id', 'origin', 'scheduled_task', 'duration_ms', 'measures', 'breadcrumbs'] as $key) {

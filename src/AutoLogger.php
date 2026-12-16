@@ -802,7 +802,7 @@ class AutoLogger
      * any ingest/embedding failure stays local (visible in storage/logs and
      * Horizon failed jobs, not re-shipped through the agent).
      */
-    private function isInternalJob(string $jobClass): bool
+    public function isInternalJob(string $jobClass): bool
     {
         $internals = [
             'Skeylup\\OwlogsAgent\\',

@@ -194,7 +194,12 @@ $result = Measure::track('stripe.charge', fn () => Stripe::charge($cents));
 Measure::checkpoint('cache.hit', ['key' => 'user:42']);
 ```
 
-Spans are stored on Laravel's `Context` and shipped with the last log entry of the flushed batch.
+Spans are stored on Laravel's `Context`. Each log entry carries those recorded before it, and when the unit of work ends (request, artisan command, scheduled task, queued job) the last entry it logged gets the full list, so what was measured after your last log line is not lost. No entry is added for it. A `measures` field holds at most 30000 bytes: the unit's own measure is kept, then the earliest ones that fit.
+
+- Each unit records its own measure: `request`, `command` (`meta.command`), `scheduled_task`, `job` (`meta.job`), and sets `duration_ms` on that last entry.
+- A sync job, an `Artisan::call()` or a scheduled task run inside another unit records into that unit's measures; only the outermost one amends and flushes. Inside a command, the end of a nested unit also flushes once the oldest buffered entry is 2 s old or `batch_size` entries are waiting.
+- If no entry of the unit is left to amend (nothing was logged, or it was already flushed) and you recorded measures, one `owlogs.measures` entry (INFO) carries them. It obeys the channel's log level and sampling.
+- Measures recorded after the response is built (terminable middleware, `terminating` callbacks) are only sent if something logs afterwards.
 
 Enable automatic DB query tracking with:
 

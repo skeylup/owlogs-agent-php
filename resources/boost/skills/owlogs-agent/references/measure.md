@@ -2,6 +2,14 @@
 
 Measures produce a **timeline of durations or instants** attached to the request / job, shipped in the `measures` JSON column. Use them to answer "where did the time go?" and "what decisions were taken?" without adding log noise.
 
+### When measures are sent
+
+No log line is needed after a measure. When the outermost unit of work ends (request, command, scheduled task, queued job), the last buffered entry of its trace gets the full `measures` list; if there is none left, one `owlogs.measures` entry (INFO) carries your spans. A sync job or `Artisan::call()` records into the unit that ran it.
+
+- Don't add a `Log::*` to "flush" measures.
+- Don't label your spans `request`, `command`, `scheduled_task`, `job`, `db` or `n+1`: the agent uses these, and they never produce an `owlogs.measures` entry on their own.
+- A span recorded after the response is built (terminable middleware, `terminating` callbacks) needs a log line after it to be sent.
+
 ### Three flavors — pick the right one
 
 | API | Returns | Use when |

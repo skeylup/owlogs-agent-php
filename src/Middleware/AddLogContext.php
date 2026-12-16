@@ -17,6 +17,7 @@ use Skeylup\OwlogsAgent\Compat\IdShim;
 use Skeylup\OwlogsAgent\Contracts\HasLogContext;
 use Skeylup\OwlogsAgent\Handlers\RemoteHandler;
 use Skeylup\OwlogsAgent\Support\Redactor;
+use Skeylup\OwlogsAgent\Support\UnitOfWork;
 use Skeylup\OwlogsAgent\Support\ValidationFailureLogger;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
@@ -49,6 +50,7 @@ class AddLogContext
         // leak measures/breadcrumbs from the previous request into this one.
         ContextShim::forgetHidden('measures');
         ContextShim::forgetHidden('breadcrumbs');
+        ContextShim::forgetHidden('duration_ms');
 
         // Tracing IDs — span_id is the per-execution identity; trace_id is
         // the cross-execution correlation. Keeping them distinct lets the
@@ -143,10 +145,14 @@ class AddLogContext
         // exception escapes the pipeline (handler unbound) or when the middleware
         // is invoked directly outside a pipeline (tests). Either way we surface
         // the rejection then re-throw so Laravel's handling is unchanged.
+        $units = app(UnitOfWork::class);
+        $unit = $units->begin('request');
+
         try {
             $response = $next($request);
         } catch (\Throwable $e) {
             $this->logRejection($request, $e, $this->statusForException($e));
+            $this->finishUnit($units, $unit, $startTime);
 
             throw $e;
         }
@@ -181,17 +187,7 @@ class AddLogContext
             ContextShim::addHidden('user_label', rescue(fn () => $user->getLogContextLabel(), null, false));
         }
 
-        // Duration
-        if ($fields['duration_ms'] ?? true) {
-            $durationMs = (int) round((hrtime(true) - $startTime) / 1_000_000);
-            ContextShim::addHidden('duration_ms', $durationMs);
-
-            ContextShim::pushHidden('measures', [
-                'label' => 'request',
-                'duration_ms' => (float) $durationMs,
-                'meta' => [],
-            ]);
-        }
+        $units->measure('request', $startTime, [], true);
 
         // Response header for traceability
         if ($fields['trace_id'] ?? true) {
@@ -200,7 +196,18 @@ class AddLogContext
 
         $this->logFailedResponse($request, $response);
 
+        // After the rows above: the last one gets the final measures.
+        $units->end($unit);
+        $units->record();
+
         return $response;
+    }
+
+    private function finishUnit(UnitOfWork $units, int $unit, int $startTime): void
+    {
+        $units->measure('request', $startTime, [], true);
+        $units->end($unit);
+        $units->record();
     }
 
     /**

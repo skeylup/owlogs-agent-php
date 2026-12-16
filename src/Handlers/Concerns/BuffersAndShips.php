@@ -72,6 +72,9 @@ trait BuffersAndShips
 
     private int $bufferBytes = 0;
 
+    /** @var list<int> the RemoteHandler::$rowSequence of each buffered row */
+    private array $bufferSequences = [];
+
     private ?float $firstBufferedAt = null;
 
     private bool $shutdownRegistered = false;
@@ -125,6 +128,85 @@ trait BuffersAndShips
     public function firstBufferedAt(): ?float
     {
         return $this->firstBufferedAt;
+    }
+
+    /**
+     * Give the last buffered row of a unit its final measures, and the unit's
+     * duration when it has none. Rows already flushed are out of reach, and
+     * rows buffered before the unit began belong to another execution.
+     *
+     * @param  string|null  $traceId  null when rows carry none (fields.trace_id off)
+     * @param  array<int, mixed>  $measures
+     * @param  int  $since  RemoteHandler::$rowSequence when the unit began
+     * @return bool false when the unit has no row left in the buffer
+     */
+    public function amendTrace(?string $traceId, array $measures, ?int $durationMs, int $since = 0): bool
+    {
+        for ($i = count($this->buffer) - 1; $i >= 0 && $this->bufferSequences[$i] > $since; $i--) {
+            if ($this->buffer[$i]['trace_id'] !== $traceId) {
+                continue;
+            }
+
+            $encoded = $this->encodeMeasures($measures);
+            $this->bufferBytes += strlen($encoded) - strlen((string) $this->buffer[$i]['measures']);
+            $this->buffer[$i]['measures'] = $encoded;
+            $this->buffer[$i]['duration_ms'] ??= $durationMs;
+
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * The JSON of a measures list, within RemoteHandler::MAX_MEASURES_BYTES.
+     * The last entry (the unit's own measure once it has ended) is always
+     * kept, then as many of the earliest ones as fit.
+     *
+     * @param  array<int, mixed>  $measures
+     */
+    private function encodeMeasures(array $measures): string
+    {
+        if ($measures === []) {
+            return '[]';
+        }
+
+        $encode = static function ($measure): string {
+            return json_encode($measure, self::$jsonFlags) ?: 'null';
+        };
+
+        $last = array_pop($measures);
+        $tail = $encode($last);
+
+        if (strlen($tail) + 2 > RemoteHandler::MAX_MEASURES_BYTES && is_array($last)) {
+            $last['meta'] = [];
+            $tail = $encode($last);
+        }
+
+        $entries = [];
+        // Brackets included; each entry then adds itself and a comma.
+        $size = strlen($tail) + 2;
+
+        foreach ($measures as $measure) {
+            $entry = $encode($measure);
+            $bytes = strlen($entry) + 1;
+
+            // Too large to ever fit: skip it alone.
+            if (strlen($tail) + 2 + $bytes > RemoteHandler::MAX_MEASURES_BYTES) {
+                continue;
+            }
+
+            if ($size + $bytes > RemoteHandler::MAX_MEASURES_BYTES) {
+                break;
+            }
+
+            $entries[] = $entry;
+            $size += $bytes;
+        }
+
+        $entries[] = $tail;
+
+        return '['.implode(',', $entries).']';
     }
 
     /**
@@ -234,6 +316,7 @@ trait BuffersAndShips
         $encoded = json_encode($row, self::$jsonFlags);
         $this->bufferBytes += $encoded !== false ? strlen($encoded) : 0;
         $this->buffer[] = $row;
+        $this->bufferSequences[] = ++RemoteHandler::$rowSequence;
 
         if ($fingerprint !== null && ! $isValidationFailed) {
             $this->dedupIndex[$collapseKey] = count($this->buffer) - 1;
@@ -505,6 +588,7 @@ trait BuffersAndShips
         try {
             $rows = $this->buffer;
             $this->buffer = [];
+            $this->bufferSequences = [];
             $this->bufferBytes = 0;
             $this->firstBufferedAt = null;
             $this->dedupIndex = [];
@@ -654,7 +738,7 @@ trait BuffersAndShips
             // for backwards-compat with the existing DB column.
             'breadcrumbs' => null,
             'job_props' => isset($contextData['job_props']) ? json_encode($contextData['job_props'], self::$jsonFlags) : null,
-            'measures' => isset($contextData['measures']) ? json_encode($contextData['measures'], self::$jsonFlags) : null,
+            'measures' => isset($contextData['measures']) ? $this->encodeMeasures((array) $contextData['measures']) : null,
             'memory_peak_mb' => null,
             'extra' => $this->buildExtra($extra, $contextData),
 

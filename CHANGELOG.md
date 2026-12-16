@@ -5,6 +5,37 @@ All notable changes to `skeylup/owlogs-agent-php` will be documented in this fil
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-16
+
+### Added
+
+- Every queued job records a `job` measure (`meta.job` is its class) and carries `duration_ms`, like requests, commands and scheduled tasks.
+- A unit of work (request, command, scheduled task, job) whose rows have all been sent already, or that logged nothing, sends one `owlogs.measures` row (INFO) when you recorded measures with `Measure`. Without any of yours, nothing is sent.
+
+### Changed
+
+- Successful requests, commands, scheduled tasks and jobs now carry `duration_ms` and their full `measures` list, on the last row they logged. No row is added for it.
+- A sync job, an `Artisan::call()` or a scheduled task run inside another unit records into that unit's measures and no longer flushes on its own: only the outermost unit does. Inside a command, which may run for days, the end of a nested unit still flushes once the oldest buffered row is 2 s old or `batch_size` rows are waiting.
+- The `measures` field of a row is capped at 30000 bytes (the server drops it as a whole above 32768): the unit's own measure is kept, then the earliest ones that fit.
+- A job dispatched from outside any trace now gets its own `trace_id`.
+- A failed job now flushes when it ends, not at the next successful one.
+
+### Fixed
+
+- `Measure` spans and the `request` / `command` / `scheduled_task` measure recorded after the last log line were never sent: on a successful execution, usually all of them.
+- A sync job or an `Artisan::call()` dropped the measures the caller had recorded.
+- The `job.completed` row was written after the job's flush, so it waited for the next one.
+- For a scheduled task that throws, `schedule.failed` was logged after the task's context had been cleared. A task that only returns a non-zero exit code still logs it without that context: Laravel reports the task finished first.
+- A queued job no longer inherits the `duration_ms` of its dispatcher.
+
+### Known limits
+
+- Rows already flushed before the unit ends (buffer ceiling, Octane window) keep the measures they had when logged. If the unit has no row left and you recorded no measure, its duration is not sent.
+- The `owlogs.measures` row goes through the `owlogs` channel: a `LOG_LEVEL` above `info`, sampling or an open circuit drops it. Spans named `request`, `command`, `scheduled_task`, `job`, `db` or `n+1` are taken for the agent's own and do not trigger it.
+- Measures recorded after the response is built (terminable middleware, `terminating` callbacks, `dispatchAfterResponse`) are only sent if something logs afterwards.
+- A job killed by its timeout, and a command that throws on a Laravel version that does not fire `CommandFinished` then, are not amended.
+- In a long-running command that runs many sync jobs or nested commands, their measures add up in memory until the command ends; once past the cap, later ones are not sent. Its rows ship at the end of a nested unit only: one that runs none waits for its end or the buffer ceiling.
+
 ## [1.1.0] - 2026-12-16
 
 ### Added

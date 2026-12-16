@@ -16,6 +16,7 @@ You are adding logging to a Laravel codebase that uses `skeylup/owlogs-agent-php
 - Enriches every log line with `trace_id`, `span_id`, `origin`, `user_id`, route, IP, duration, git SHA, sanitized request body.
 - Propagates the same `trace_id` from HTTP → queue jobs → artisan commands.
 - Captures queue job class / attempt / queue / connection, artisan command name + args.
+- Times every request, command, scheduled task and job (`duration_ms` + its own measure), and sends your `Measure` spans when it ends, with or without a log line after them. Never add a `Log::*` just to get measures or a duration shipped.
 - Groups a whole workflow under that `trace_id` with nothing to write: request or command, events (`event.dispatched`), sync and queued jobs (`job.dispatched`, `job.started`, `job.completed`), nested ones included. Do not pass trace ids to jobs by hand, and do not `Context::flush()` in application code: it cuts the workflow.
 - Attaches exception stacktraces on `Log::error(..., ['exception' => $e])` and `report()`.
 - Auto-events enabled by default (see `config/owlogs.php → auto_log`): auth, jobs, mail, notifications, slow queries, HTTP client calls, incoming error responses, middleware rejections, model changes, app events, `route.matched`, Livewire calls and GraphQL operations. `migration`, `schedule`, `db.transaction.*`, and cache hits / misses are opt-in. Toggle via `OWLOGS_AUTO_*` env vars.

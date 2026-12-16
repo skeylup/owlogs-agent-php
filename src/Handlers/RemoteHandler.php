@@ -35,6 +35,15 @@ final class RemoteHandler
      */
     public static bool $suppressed = false;
 
+    /** The server drops a `measures` field above 32768 bytes as a whole. */
+    public const MAX_MEASURES_BYTES = 30000;
+
+    /**
+     * Rows buffered so far in this process, across handlers: a unit of work
+     * notes it when it begins, to tell its own rows from earlier ones.
+     */
+    public static int $rowSequence = 0;
+
     /**
      * Execute $callback with owlogs buffering fully disabled. Any Log::* or
      * exception that would normally reach the active RemoteHandler is silently
