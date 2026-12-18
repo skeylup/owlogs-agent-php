@@ -86,18 +86,74 @@ it('leaves non-string, non-array values untouched under safe keys', function ():
     expect($redacted['exception'])->toBe($exception);
 });
 
-it('honours a config override of key_patterns and recompiles on change', function (): void {
+it('adds the application key_patterns to the built-in list and recompiles on change', function (): void {
     $redactor = new Redactor;
 
-    // First call compiles the default rules.
-    expect($redactor->redact(['password' => 'x'])['password'])->toBe('********');
+    expect($redactor->redact(['password' => 'x', 'employee_badge' => 'b'])['employee_badge'])->toBe('b');
 
-    config(['owlogs.redaction.key_patterns' => ['ssn']]);
+    config(['owlogs.redaction.key_patterns' => ['badge']]);
 
-    $redacted = $redactor->redact(['ssn' => '123-45-6789', 'password' => 'now-visible']);
+    $redacted = $redactor->redact(['employee_badge' => 'b-1', 'password' => 'still-hidden']);
 
-    expect($redacted['ssn'])->toBe('********');
-    expect($redacted['password'])->toBe('now-visible');
+    expect($redacted['employee_badge'])->toBe('********');
+    expect($redacted['password'])->toBe('********');
+});
+
+it('keeps working with the eight defaults of a published v1 config', function (): void {
+    config(['owlogs.redaction.key_patterns' => ['password', 'secret', 'token', 'key', 'authorization', 'cookie', 'credit_card', 'two_factor']]);
+
+    $redacted = (new Redactor)->redact(['api_key' => 'x', 'creditCardNumber' => '4', 'name' => 'Ada', 'shipping' => 'express']);
+
+    expect($redacted)->toBe(['api_key' => '********', 'creditCardNumber' => '********', 'name' => 'Ada', 'shipping' => 'express']);
+});
+
+it('keeps only key_patterns when builtin is off', function (): void {
+    config(['owlogs.redaction.builtin' => false, 'owlogs.redaction.key_patterns' => ['ssn']]);
+
+    $redacted = (new Redactor)->redact(['ssn' => '123', 'password' => 'visible', 'pin' => '1234']);
+
+    expect($redacted)->toBe(['ssn' => '********', 'password' => 'visible', 'pin' => '1234']);
+});
+
+it('keeps card numbers when values is off', function (): void {
+    config(['owlogs.redaction.values' => false]);
+
+    $redacted = (new Redactor)->redact(['note' => 'paid with 4242 4242 4242 4242']);
+
+    expect($redacted['note'])->toBe('paid with 4242 4242 4242 4242');
+});
+
+it('masks the value of sensitive query parameters in a uri', function (): void {
+    $redactor = new Redactor;
+
+    expect($redactor->redactUri('GET https://app.test/a?page=2&access_token=abc&flag&api%5Fkey=z'))
+        ->toBe('GET https://app.test/a?page=2&access_token=********&flag&api%5Fkey=********');
+    expect($redactor->redactUri('GET https://app.test/a'))->toBe('GET https://app.test/a');
+});
+
+it('masks every key of the contract and keeps the others, and applies its value cases', function (): void {
+    $path = __DIR__.'/../../../../crates/owlogs-protocol/contract/redaction.json';
+    if (! is_file($path)) {
+        $this->markTestSkipped('The contract lives in the owlogs-rust monorepo.');
+    }
+    $contract = json_decode((string) file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
+    $redactor = new Redactor;
+
+    expect(Redactor::SUBSTRINGS)->toBe($contract['substrings']);
+    expect(Redactor::SEGMENTS)->toBe($contract['segments']);
+    expect(Redactor::VALUES)->toBe($contract['values']);
+    expect(config('owlogs.redaction.mask'))->toBe($contract['mask']);
+
+    foreach ($contract['cases']['masked'] as $key) {
+        expect($redactor->isSensitiveKey($key))->toBeTrue("$key should be masked");
+    }
+    foreach ($contract['cases']['kept'] as $key) {
+        expect($redactor->isSensitiveKey($key))->toBeFalse("$key should be kept");
+    }
+    foreach ($contract['value_cases'] as $case) {
+        expect($redactor->scrub($case['in']))->toBe($case['out'], $case['in']);
+        expect($redactor->redact(['note' => $case['in']])['note'])->toBe($case['out']);
+    }
 });
 
 it('applies value_regexes to string values regardless of key', function (): void {
@@ -133,4 +189,64 @@ it('exposes isSensitiveKey for call sites that need a key check', function (): v
 
     expect($redactor->isSensitiveKey('stripe_secret'))->toBeTrue();
     expect($redactor->isSensitiveKey('email'))->toBeFalse();
+});
+
+it('splits non-ASCII keys like the Rust agent', function (): void {
+    $redactor = new Redactor;
+
+    expect(Redactor::split("user\u{2019}s_pin"))->toBe(['user', 's', 'pin'])
+        ->and(Redactor::split("pin\u{00a0}code"))->toBe(['pin', 'code'])
+        ->and(Redactor::split('ÉcoleÉlève'))->toBe(['école', 'élève']);
+
+    expect($redactor->isSensitiveKey("user\u{2019}s_pin"))->toBeTrue()
+        ->and($redactor->isSensitiveKey("pin\u{00a0}code"))->toBeTrue()
+        ->and($redactor->isSensitiveKey('codePinÉlève'))->toBeTrue()
+        ->and($redactor->isSensitiveKey('épinglé'))->toBeFalse()
+        ->and($redactor->isSensitiveKey('élèveCardNumber'))->toBeTrue()
+        ->and($redactor->isSensitiveKey("\xff\xfepin"))->toBeFalse();
+});
+
+it('memoizes key decisions and drops the memo when the config changes', function (): void {
+    $redactor = new Redactor;
+
+    expect($redactor->isSensitiveKey('internal_ref'))->toBeFalse()
+        ->and($redactor->isSensitiveKey('internal_ref'))->toBeFalse();
+
+    config(['owlogs.redaction.key_patterns' => ['internal_ref']]);
+
+    expect($redactor->isSensitiveKey('internal_ref'))->toBeTrue()
+        ->and($redactor->isSensitiveKey('internal_ref'))->toBeTrue();
+
+    for ($i = 0; $i < 1200; $i++) {
+        expect($redactor->isSensitiveKey('field_'.$i))->toBeFalse();
+    }
+    expect($redactor->isSensitiveKey('api_token'))->toBeTrue()
+        ->and($redactor->isSensitiveKey('shipping'))->toBeFalse()
+        ->and($redactor->isSensitiveKey('pin'))->toBeTrue();
+});
+
+it('masks a card in the middle of a very long text and leaves the rest alone', function (): void {
+    $redactor = new Redactor;
+    $filler = str_repeat('lorem ipsum 12345 dolor-sit amet, ', 3000);
+    $text = $filler.' card 4242 4242 4242 4242 end '.$filler;
+
+    expect(strlen($text))->toBeGreaterThan(200000)
+        ->and($redactor->scrub($text))->toBe($filler.' card ******** end '.$filler);
+
+    $jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop';
+    expect($redactor->scrub($filler.' '.$jwt.' DE89 3704 0044 0532 0130 00 '.$filler))
+        ->toBe($filler.' ******** ******** '.$filler);
+});
+
+it('is not affected by the process locale', function (): void {
+    $previous = setlocale(LC_CTYPE, '0');
+    @setlocale(LC_CTYPE, 'fr_FR.ISO-8859-1', 'fr_FR', 'de_DE.ISO-8859-1');
+
+    try {
+        $redactor = new Redactor;
+        expect($redactor->scrub("x\xe9 4242424242424242"))->toBe("x\xe9 ********")
+            ->and($redactor->scrub("4242424242424242\xe9 and 4242424242424242a"))->toBe("********\xe9 and 4242424242424242a");
+    } finally {
+        setlocale(LC_CTYPE, $previous);
+    }
 });

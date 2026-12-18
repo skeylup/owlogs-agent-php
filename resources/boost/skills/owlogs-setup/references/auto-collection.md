@@ -52,7 +52,7 @@ Each request, job, command and scheduled task is timed, and `Measure` spans trav
 - `ignored_uris`: request paths (`Str::is` wildcards) whose lines are never sent. `broadcasting/auth` is in it by default (`OWLOGS_IGNORE_BROADCASTING`).
 - `ignored_events`: event classes (wildcards) left out of `event.dispatched`.
 - `ignored_jobs`: class prefixes whose job lines are not sent; the agent's own jobs and the framework's are already left out.
-- `redaction.key_patterns`, `redaction.value_regexes`, `redaction.mask`: see [noise-and-privacy.md](noise-and-privacy.md).
+- `redaction.builtin`, `redaction.key_patterns`, `redaction.values`, `redaction.value_regexes`, `redaction.mask`: see [noise-and-privacy.md](noise-and-privacy.md).
 - `sampling.levels` (`OWLOGS_SAMPLE_<LEVEL>`) and `sampling.traces` (`'api/polling/*' => 0.05`): a kept trace keeps all its lines, a dropped one disappears whole.
 - `dedup`: repeated identical lines within a flush are merged with a count; warnings and above are capped per minute (`OWLOGS_DEDUP_*`). Leave it on.
 - `measure.db_queries` (`OWLOGS_MEASURE_DB`), `measure.n_plus_one_threshold`, `measure.memory`: see [measures.md](measures.md).

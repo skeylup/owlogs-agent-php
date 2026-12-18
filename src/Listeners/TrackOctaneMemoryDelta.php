@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Skeylup\OwlogsAgent\Listeners;
 
 use Illuminate\Support\Facades\Log;
+use Skeylup\OwlogsAgent\Support\Redactor;
 use Throwable;
 
 /**
@@ -73,7 +74,7 @@ final class TrackOctaneMemoryDelta
             'start_mb' => $startMb,
             'end_mb' => intdiv($endBytes, self::BYTES_PER_MB),
             'peak_mb' => intdiv(memory_get_peak_usage(true), self::BYTES_PER_MB),
-            'uri' => is_object($request) && method_exists($request, 'fullUrl') ? $request->fullUrl() : null,
+            'uri' => is_object($request) && method_exists($request, 'fullUrl') ? app(Redactor::class)->redactUri((string) $request->fullUrl()) : null,
             'method' => is_object($request) && method_exists($request, 'method') ? $request->method() : null,
             'route_name' => is_object($route) && method_exists($route, 'getName') ? $route->getName() : null,
             'route_action' => is_object($route) && method_exists($route, 'getActionName') ? $route->getActionName() : null,

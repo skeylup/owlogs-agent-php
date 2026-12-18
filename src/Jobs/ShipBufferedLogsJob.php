@@ -13,6 +13,7 @@ use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Skeylup\OwlogsAgent\Handlers\RemoteHandler;
+use Skeylup\OwlogsAgent\Support\InterceptionRules;
 use Skeylup\OwlogsAgent\Transport\IngestCircuit;
 use Skeylup\OwlogsAgent\Transport\LogBufferStore;
 use Throwable;
@@ -61,7 +62,7 @@ class ShipBufferedLogsJob implements ShouldQueue
 
     public const PENDING_CACHE_KEY = 'owlogs:ship:pending';
 
-    private const DEFAULT_INGEST_URL = 'https://www.owlogs.com/api/owlogs/ingest';
+    public const DEFAULT_INGEST_URL = 'https://www.owlogs.com/api/owlogs/ingest';
 
     /** Longest delay honoured from a Retry-After on a transient failure. */
     private const MAX_RETRY_AFTER_S = 600;
@@ -278,6 +279,10 @@ class ShipBufferedLogsJob implements ShouldQueue
             // No API key configured — abandon quietly (useful for local dev).
             return;
         }
+
+        // The workspace's interception rules (fetched here, off the request path, at most
+        // every 10 minutes) hide what must not leave the server before the payload is built.
+        $rows = app(InterceptionRules::class)->apply($rows);
 
         $maxBytes = (int) config('owlogs.transport.max_payload_bytes', 512 * 1024);
 

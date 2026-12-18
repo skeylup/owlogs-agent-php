@@ -55,6 +55,62 @@ it('masks the legacy sensitive request-input keys out of the box', function (): 
     expect($input)->not->toHaveKey('_token');
 });
 
+it('masks a Stripe webhook, a Cashier user, one-time codes and free-text cards through the middleware', function (): void {
+    $input = captureInputThroughMiddleware([
+        'type' => 'payment_intent.succeeded',
+        'data' => ['object' => [
+            'id' => 'pi_123',
+            'amount' => 4200,
+            'payment_method_details' => ['card' => ['brand' => 'visa', 'last4' => '4242', 'exp_month' => 12]],
+            'billing_details' => ['name' => 'Ada Lovelace', 'email' => 'ada@example.com'],
+            'receipt_email' => 'ada@example.com',
+            'shipping' => 'express',
+            'description' => 'Order paid with 4242 4242 4242 4242',
+        ]],
+        'user' => ['pm_type' => 'visa', 'pm_last_four' => '4242', 'stripe_id' => 'cus_123', 'name' => 'Ada'],
+        'otp' => '123456',
+        'note' => 'my card is 5555-5555-5555-4444, thanks',
+    ]);
+
+    $object = $input['data']['object'];
+    expect($object['payment_method_details'])->toBe('********');
+    expect($object['billing_details'])->toBe('********');
+    expect($object['receipt_email'])->toBe('********');
+    expect($object['shipping'])->toBe('express');
+    expect($object['amount'])->toBe(4200);
+    expect($object['description'])->toBe('Order paid with ********');
+    expect($input['user'])->toBe(['pm_type' => '********', 'pm_last_four' => '********', 'stripe_id' => '********', 'name' => 'Ada']);
+    expect($input['otp'])->toBe('********');
+    expect($input['note'])->toBe('my card is ********, thanks');
+});
+
+it('masks sensitive query parameters of the captured uri', function (): void {
+    $request = Request::create('/callback?page=2&access_token=abc&Stripe-Signature=zz', 'GET');
+
+    (new AddLogContext)->handle($request, fn () => new IlluminateResponse('ok'));
+
+    $uri = (string) Context::getHidden('uri');
+    expect($uri)->toContain('page=2')->toContain('access_token=********')->toContain('Stripe-Signature=********')->not->toContain('abc');
+});
+
+it('keeps only the application key_patterns when builtin is off, end to end', function (): void {
+    config(['owlogs.redaction.builtin' => false, 'owlogs.redaction.key_patterns' => ['badge']]);
+
+    $input = captureInputThroughMiddleware(['badge' => 'b', 'password' => 'visible', 'note' => 'card 4242 4242 4242 4242']);
+
+    expect($input['badge'])->toBe('********');
+    expect($input['password'])->toBe('visible');
+    expect($input['note'])->toBe('card ********');
+});
+
+it('keeps card numbers when values is off, end to end', function (): void {
+    config(['owlogs.redaction.values' => false]);
+
+    $input = captureInputThroughMiddleware(['note' => 'card 4242 4242 4242 4242']);
+
+    expect($input['note'])->toBe('card 4242 4242 4242 4242');
+});
+
 it('honours a config override for request-input redaction', function (): void {
     config(['owlogs.redaction.key_patterns' => ['ssn']]);
 

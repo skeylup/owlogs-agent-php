@@ -551,8 +551,10 @@ class AutoLogger
                 return;
             }
 
-            Log::channel('owlogs')?->error('http.error: '.$response->status().' '.$event->request->method().' '.Str::limit($event->request->url(), 80), [
-                'url' => Str::limit($event->request->url(), 200),
+            $url = app(Redactor::class)->redactUri((string) $event->request->url());
+
+            Log::channel('owlogs')?->error('http.error: '.$response->status().' '.$event->request->method().' '.Str::limit($url, 80), [
+                'url' => Str::limit($url, 200),
                 'status' => $response->status(),
                 'duration_ms' => $response->transferStats?->getTransferTime()
                     ? round($response->transferStats->getTransferTime() * 1000, 2)
@@ -562,8 +564,10 @@ class AutoLogger
         });
 
         $this->listen(ConnectionFailed::class, function (ConnectionFailed $event): void {
-            Log::channel('owlogs')?->error('http.connection_failed: '.$event->request->method().' '.Str::limit($event->request->url(), 80), [
-                'url' => Str::limit($event->request->url(), 200),
+            $url = app(Redactor::class)->redactUri((string) $event->request->url());
+
+            Log::channel('owlogs')?->error('http.connection_failed: '.$event->request->method().' '.Str::limit($url, 80), [
+                'url' => Str::limit($url, 200),
             ]);
         });
     }

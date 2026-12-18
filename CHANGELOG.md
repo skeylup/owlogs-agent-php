@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Redaction v2, on by default and shared with the Go and Rust agents: a built-in list of key names hides secrets, payment data (cards, Cashier, Stripe: `pm_type`, `pm_last_four`, `stripe_id`, `payment_method`, `billing_details`, `receipt_email`, `Stripe-Signature`...), one-time codes and 2FA (`otp`, `pin`, recovery codes...), bank data (`iban`, `bic`, account numbers) and identity numbers (`ssn`, `nir`, `passport`...). Keys are split into words, so `cardNumber`, `card_number` and `X-Card-Number` match alike and `pin` no longer hides `shipping`.
+- `redaction.values` (`OWLOGS_REDACT_VALUES`, default `true`): card numbers (Luhn), IBANs and JWTs found in any string value are masked. `redaction.builtin` (`OWLOGS_REDACT_BUILTIN`, default `true`) turns the built-in list off.
+- The sensitive parameters of the uri query string and the public properties of a command or job are masked too.
+- Server-managed interception rules: the drop / mask / partial rules of the workspace (JSON paths in the columns, URL query parameters, `ip`, `user_id`, `user_agent`) are fetched in the background by the ship job and applied to every row before it is sent, so the value never leaves your server. One fetch every 10 minutes per application, shared through the cache store (`owlogs:rules`, `owlogs:rules:lock`); a failed fetch keeps the last good rules and never affects logging. `hash` rules stay on the server (the agent holds no key). The rules URL is the ingest URL with `/ingest` replaced by `/rules` (`OWLOGS_RULES_URL` overrides it); `OWLOGS_RULES=false` turns the feature off.
+
+### Changed
+
+- `redaction.key_patterns` now holds your extra patterns, added to the built-in list, and is empty by default. A published config that still lists the former eight defaults keeps working, they are redundant. Patterns are matched against the key with its separators removed (`credit_card` matches `creditCardNumber`). Because custom patterns are compared without separators, a short pattern such as `auth_` now matches `author`: keep custom patterns specific, they may hide more than before.
+- Keys holding non-ASCII characters are split like the Rust agent (Unicode letters and digits are word characters, anything else separates), and the detectors run on long strings through PCRE.
+
 ### Fixed
 
 - `user_id` is filled from the user logged in when the record is written when the context does not hold it (an auth guard that runs after `AddLogContext`, as with GraphQL or Sanctum). Before, those rows carried the user in `extra.user` only and the viewer showed them as guests. The guard is still looked up at most once per record, and not at all when the context already holds the user's id and details.

@@ -39,7 +39,7 @@ Drop-in, zero-config, Octane-safe. Works with Laravel 8.65 through 13.
 - **Caller location**: each log entry carries the `file:line` and `Class@method` where `Log::*()` was actually called — not the framework frame.
 - **Queue job metadata**: job class, attempt, queue, connection, plus the public (scalar) properties of the job payload.
 - **Artisan command metadata**: command name and arguments for CLI origin logs.
-- **Sanitized request input**: POST / PUT / PATCH bodies are captured with `password`, `secret`, `token`, `authorization`, `cookie`, `credit_card` values redacted.
+- **Sanitized request input**: POST / PUT / PATCH bodies are captured with secrets, payment (card, Cashier, Stripe), one-time-code, bank and identity values redacted by default, and card numbers, IBANs and JWTs hidden in free text (see [Security](#security)).
 - **Exception stacktraces** including up to 3 levels of chained exceptions.
 - **Performance spans** via the `Measure` helper and optional automatic DB query tracking with N+1 detection.
 - **Lifecycle auto-logging** (most of it on by default, each part toggled with an `OWLOGS_AUTO_*` variable) for route matched, auth events, job lifecycle, mail, cache, slow queries, scheduled tasks, model changes, DB transactions, Livewire calls, GraphQL operations, and more. Replaces the old breadcrumb pattern: each captured event becomes a standalone log line tagged with the shared `trace_id` — the timeline correlates the same way without the per-row payload overhead.
@@ -316,6 +316,25 @@ package is absent.
 | `OWLOGS_TIMEOUT` | `30` | HTTP timeout in seconds |
 | `OWLOGS_MAX_PAYLOAD_BYTES` | `524288` (512 KB) | Hard cap used by the ship job's chunker: any batch larger than this is split into multiple POSTs |
 
+### Interception rules (RGPD)
+
+Your workspace's **interception rules** say which identified values are dropped, masked or partly kept before they are stored: JSON paths in the `context`, `extra`, `request_input`, `job_props`, `measures` and `breadcrumbs` columns, URL query parameters, `ip`, `user_id` and `user_agent`. The agent fetches them from the server and applies them to every row **before it is sent**, so the value never leaves your server.
+
+- **Off the hot path.** Nothing is fetched while you log: the rules are fetched by `ShipBufferedLogsJob`, just before it sends a batch, with a 2 s timeout. Logging is never slowed down, and never fails because of the rules.
+- **One fetch per application.** The rules and their `ETag` are kept in the cache store the agent already uses (`owlogs:rules`), refreshed every 10 minutes by whichever worker takes the short `owlogs:rules:lock` first (`If-None-Match` makes an unchanged answer a 304). Many processes and queue workers do not each call the server.
+- **Always the last good rules.** A 500, a timeout, invalid JSON or an unexpected body keeps the rules you had and retries after a minute, then 2, 4, 8, up to 10 minutes. A 401, 403, 404 or 410 (a server without rules, a key that cannot read them) waits an hour. Whatever the cause, the rows are sent: the server applies the same rules to what it receives.
+- **`hash` rules stay on the server.** The agent never holds the key: it leaves those rules out, and the server pseudonymises the value when it arrives.
+- **Cache store required.** The rules are shared through `Cache` (the store `owlogs:doctor` checks for the ship debounce). With the `null` store nothing can be shared, so no rule is fetched.
+
+| Env var | Default | Description |
+|---|---|---|
+| `OWLOGS_RULES` | `true` | `false` turns the fetch and the rules off |
+| `OWLOGS_RULES_URL` | the ingest URL with its trailing `/ingest` replaced by `/rules` | Rules endpoint (set it when your ingest URL does not end with `/ingest`) |
+
+`config('owlogs.rules.refresh_s')` (default `600`) and `config('owlogs.rules.timeout_s')` (default `2`, connect and total) are set in the published config.
+
+A row's JSON columns hold JSON text: a column that a rule changes is written back as compact JSON (an empty object `{}` inside it becomes `[]`), a column no rule changes keeps its bytes. A column that is not valid JSON (a `request_input` cut at 4096 characters) cannot be read by a path rule and is sent as it is.
+
 ### Ship debounce (queue → Owlogs)
 
 Multiple flushes within the debounce window collapse to a single `ShipBufferedLogsJob`. The job drains up to `batch_count` rows per run, self-re-dispatches while the store still has rows.
@@ -498,8 +517,20 @@ A non-zero `LLEN` with no ship job in the queue usually means the cache marker i
 ## Security
 
 - **Redaction** is centralised in `config('owlogs.redaction')` and applied to everything the agent captures: request input, log context/extra, Livewire call params and model-change attributes. Never edit vendor files — publish the config and extend the lists:
-  - `key_patterns` — case-insensitive substrings matched against array keys. Defaults: `password`, `secret`, `token`, `key`, `authorization`, `cookie`, `credit_card`, `two_factor`. A matching key has its whole value (nested arrays included) replaced by `mask` (default `********`).
-  - `value_regexes` — PCRE patterns applied to every captured string value regardless of its key; each match is replaced by `mask`. Useful for secrets hiding inside free text, e.g. `'/\b\d{16}\b/'` for card numbers. Empty by default.
+  - `builtin` (`OWLOGS_REDACT_BUILTIN`, default `true`) — the list of key names built into the agent, shared by every Owlogs agent. A key is split into words (on any separator and on camelCase), so `cardNumber`, `card_number` and `X-Card-Number` are the same key. A matching key has its whole value (nested arrays included) replaced by `mask` (default `********`). It covers:
+    - secrets: `password`, `passphrase`, `secret`, `token`, `key`, `authorization`, `cookie`, `credential`, `signature` (`Stripe-Signature`), `csrf`, `jwt`, `bearer`, session ids, connection strings and DSNs;
+    - payment, Cashier and Stripe: `card`, `card_number`, `cvc`/`cvv`, expiry fields, `last4`, `pm_type`, `pm_last_four`, `stripe_id`, `payment_method`, `billing_details`, `customer_email`/`name`/`phone`/`address`, `receipt_email`;
+    - one-time codes and 2FA: `otp`, `totp`, `mfa`, `2fa`, `pin`, two-factor, recovery, backup, verification and security codes;
+    - bank: `iban`, `bic`, `swift`, `rib`, account and routing numbers;
+    - identity: `ssn`, `nir`, `nif`, `nino`, `passport`, `tax_id`, `national_id`.
+
+    Short words only match as whole words: `pin` hides `user_pin` but not `shipping`.
+  - `key_patterns` — your own extra key names, added to the built-in list (empty by default). Case-insensitive; a key matches when its words, joined without separators, contain the pattern. A published config that still lists the former eight defaults keeps working: they are now redundant.
+  - `values` (`OWLOGS_REDACT_VALUES`, default `true`) — card numbers (13-19 digits, Luhn-valid), IBANs and JWTs found in any other string value are replaced by `mask`.
+  - `value_regexes` — PCRE patterns applied to every captured string value regardless of its key; each match is replaced by `mask`, e.g. `'/\bFR\d{9}\b/'`. Empty by default.
+
+  The query string of the request uri is covered too: the value of a sensitive parameter (`?access_token=...`) is masked. Set `builtin` to `false` to rely on `key_patterns` alone.
+- **Interception rules** (`config('owlogs.rules')`): the drop / mask / partial rules of your workspace are fetched in the background and applied to each row before it is sent, so identified values (a JSON path, a URL parameter, `ip`, `user_id`, `user_agent`) never leave your server. See [Interception rules](#interception-rules-rgpd). Disable with `OWLOGS_RULES=false`.
 - **Sampling** (`config('owlogs.sampling')`) trims volume before anything is buffered or shipped: `levels` sets a per-level keep probability (`OWLOGS_SAMPLE_DEBUG=0.1` keeps 10 % of debug rows), and `traces` maps URI patterns to trace-level sample rates — the decision is derived from the `trace_id`, so a kept trace keeps all its rows and a dropped trace disappears entirely.
 - **HTTPS**: traffic is sent over TLS to `https://www.owlogs.com` with Laravel's default HTTP client verification.
 - **Authentication**: every request carries the `X-Api-Key` header. Rotate the key from your workspace and update `OWLOGS_API_KEY` to invalidate.

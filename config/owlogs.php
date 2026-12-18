@@ -446,32 +446,83 @@ return [
     | log context/extra, Livewire call params and model-change attributes.
     | Publish this config and extend the lists here — never edit vendor files.
     |
-    |  - `key_patterns`: case-insensitive substrings matched against array
-    |    keys (request fields, context keys, model attribute names, ...).
-    |    A matching key has its whole value — nested arrays included —
-    |    replaced by `mask`. Defaults are the union of the lists that used
-    |    to be hardcoded in AddLogContext, AutoLogger and OwlogsLivewireHook.
+    | The query string of the request uri is covered too: the value of a
+    | sensitive parameter (?access_token=...) is replaced by `mask`.
     |
-    |  - `value_regexes`: PCRE patterns applied to every captured string
-    |    VALUE regardless of its key; each match is replaced by `mask`.
-    |    Useful for secrets hiding inside free text, e.g. '/\b\d{16}\b/'
-    |    for card numbers. Empty by default.
+    |  - `builtin`: a list of key names built into the agent, shared by every
+    |    Owlogs agent and ON by default. A key is split into words (on any
+    |    separator and on camelCase) so `cardNumber`, `card_number` and
+    |    `X-Card-Number` are the same. A matching key has its whole value —
+    |    nested arrays included — replaced by `mask`. It covers:
+    |      - secrets: password, passphrase, secret, token, key, authorization,
+    |        cookie, credential, signature (Stripe-Signature), csrf, jwt,
+    |        bearer, session ids, connection strings and DSNs;
+    |      - payment, Cashier and Stripe: card, card number, cvc/cvv, expiry,
+    |        last4, pm_type, pm_last_four, stripe_id, payment_method,
+    |        billing_details, customer_email/name/phone/address, receipt_email;
+    |      - one-time codes and 2FA: otp, totp, mfa, 2fa, pin, two factor,
+    |        recovery and backup codes, verification and security codes;
+    |      - bank: iban, bic, swift, rib, account and routing numbers;
+    |      - identity: ssn, nir, nif, nino, passport, tax_id, national_id.
+    |    Short words only match as whole words: `pin` hides `user_pin` but
+    |    not `shipping`. Set to false (OWLOGS_REDACT_BUILTIN=false) to rely
+    |    on `key_patterns` alone.
+    |
+    |  - `key_patterns`: YOUR extra key names, added to the built-in list and
+    |    matched the same way as its long entries (the key with its
+    |    separators removed contains the pattern, case-insensitive).
+    |    Empty by default. A published config that still lists the former
+    |    defaults (password, secret, token, key, authorization, cookie,
+    |    credit_card, two_factor) keeps working: they are now redundant.
+    |
+    |  - `values`: detectors run on every captured string VALUE regardless of
+    |    its key: card numbers (13-19 digits, Luhn-valid), IBANs and JWTs are
+    |    replaced by `mask`. On by default (OWLOGS_REDACT_VALUES=false).
+    |
+    |  - `value_regexes`: your own PCRE patterns applied to every captured
+    |    string VALUE; each match is replaced by `mask`, e.g. '/\bFR\d{9}\b/'.
+    |    Empty by default.
     |
     */
 
     'redaction' => [
-        'key_patterns' => [
-            'password',
-            'secret',
-            'token',
-            'key',
-            'authorization',
-            'cookie',
-            'credit_card',
-            'two_factor',
-        ],
+        'builtin' => (bool) env('OWLOGS_REDACT_BUILTIN', true),
+        'key_patterns' => [],
+        'values' => (bool) env('OWLOGS_REDACT_VALUES', true),
         'value_regexes' => [],
         'mask' => '********',
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Interception rules
+    |--------------------------------------------------------------------------
+    |
+    | Your workspace's rules (Owlogs > Interception rules) say which identified
+    | values are dropped, masked or partly kept: JSON paths in the columns, URL
+    | query parameters, ip, user_id, user_agent. The ship job fetches them in the
+    | background and applies them to every row BEFORE it is sent, so the data
+    | never leaves your server. `hash` rules stay on the server (the agent never
+    | holds the key).
+    |
+    | Logging is never slowed down or broken by them: nothing is fetched while
+    | you log, and a failed fetch (timeout, 5xx, bad JSON, 404/401) keeps the last
+    | good rules. One fetch per `refresh_s` per application, shared by every
+    | process through the cache store (the one the ship debounce already uses);
+    | after a 401/403/404/410 the next try is an hour later.
+    |
+    |  - `enabled`: false (OWLOGS_RULES=false) turns the fetch and the rules off.
+    |  - `url`: defaults to the ingest URL with `/ingest` replaced by `/rules`.
+    |  - `refresh_s`: seconds between two fetches once they work.
+    |  - `timeout_s`: connect and total timeout of the fetch.
+    |
+    */
+
+    'rules' => [
+        'enabled' => env('OWLOGS_RULES', true),
+        'url' => env('OWLOGS_RULES_URL'),
+        'refresh_s' => 600,
+        'timeout_s' => 2,
     ],
 
     /*

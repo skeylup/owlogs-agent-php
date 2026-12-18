@@ -84,7 +84,8 @@ class AddLogContext
 
         // Request info
         if ($fields['uri'] ?? true) {
-            ContextShim::addHidden('uri', $request->method().' '.$request->fullUrl());
+            // Sensitive query parameters (?access_token=...) are masked by key.
+            ContextShim::addHidden('uri', app(Redactor::class)->redactUri($request->method().' '.$request->fullUrl()));
         }
 
         // Dedicated method column — lets the server filter by HTTP verb without

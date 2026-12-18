@@ -43,6 +43,7 @@ use Skeylup\OwlogsAgent\Handlers\RemoteLogChannel;
 use Skeylup\OwlogsAgent\Listeners\TrackOctaneMemoryDelta;
 use Skeylup\OwlogsAgent\Livewire\OwlogsLivewireHook;
 use Skeylup\OwlogsAgent\Middleware\AddLogContext;
+use Skeylup\OwlogsAgent\Support\InterceptionRules;
 use Skeylup\OwlogsAgent\Support\Redactor;
 use Skeylup\OwlogsAgent\Support\Sampler;
 use Skeylup\OwlogsAgent\Support\UnitOfWork;
@@ -114,6 +115,9 @@ class OwlogsAgentServiceProvider extends ServiceProvider
         // config('owlogs.sampling') lazily per call.
         $this->app->singleton(Redactor::class, static fn (): Redactor => new Redactor);
         $this->app->singleton(Sampler::class, static fn (): Sampler => new Sampler);
+
+        // Holds the compiled interception rules between two ship jobs of a long-lived worker.
+        $this->app->singleton(InterceptionRules::class, static fn (): InterceptionRules => new InterceptionRules);
 
         // An instance, so that an Octane sandbox shares it with the listeners.
         $this->app->instance(UnitOfWork::class, new UnitOfWork);
@@ -971,7 +975,7 @@ class OwlogsAgentServiceProvider extends ServiceProvider
         }
 
         if ($props !== []) {
-            ContextShim::addHidden('job_props', $props);
+            ContextShim::addHidden('job_props', app(Redactor::class)->redact($props));
         }
     }
 }

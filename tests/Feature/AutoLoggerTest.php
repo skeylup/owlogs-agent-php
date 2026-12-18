@@ -284,3 +284,18 @@ it('logs a cache read whose key is not a string', function (): void {
 
     expect(loggedMessages())->toBe(['cache.miss: 42']);
 });
+
+it('masks sensitive query parameters of failed outgoing request urls', function (): void {
+    autoLog(['http_client' => true], [ResponseReceived::class, ConnectionFailed::class]);
+    $request = new Illuminate\Http\Client\Request(new GuzzleHttp\Psr7\Request('GET', 'https://api.test/gone?page=2&api_key=abc123'));
+    $failed = (new ReflectionClass(ConnectionFailed::class))->newInstanceWithoutConstructor();
+    $failed->request = $request;
+    event($failed);
+
+    $rows = flushedRows('http.connection_failed');
+
+    expect($rows)->toHaveCount(1)
+        ->and($rows[0]['message'])->not->toContain('abc123')
+        ->and($rows[0]['context'])->not->toContain('abc123')
+        ->and(json_decode($rows[0]['context'], true)['url'])->toBe('https://api.test/gone?page=2&api_key=********');
+});

@@ -100,3 +100,17 @@ it('never breaks the worker when logging fails', function (): void {
 
     expect(strlen($hog))->toBeGreaterThan(0);
 });
+
+it('masks sensitive query parameters of the request uri in a leak signal', function (): void {
+    $lines = leakLines();
+    $listener = new TrackOctaneMemoryDelta;
+    $event = octaneEvent(Request::create('/dashboard?page=2&access_token=abc123', 'GET'));
+
+    $listener->whenReceived($event);
+    $hog = str_repeat('x', 8 * 1024 * 1024);
+    $listener->whenTerminated($event);
+
+    expect(strlen($hog))->toBeGreaterThan(0)
+        ->and($lines->getArrayCopy())->toHaveCount(1)
+        ->and($lines[0][1]['uri'])->toBe('http://localhost/dashboard?access_token=********&page=2');
+});
