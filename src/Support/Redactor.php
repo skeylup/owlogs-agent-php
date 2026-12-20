@@ -221,6 +221,25 @@ class Redactor
     }
 
     /**
+     * Drop the "user:password@" of every url found in a text, whatever its scheme.
+     */
+    public function dropUrlCredentials(string $text): string
+    {
+        return (string) preg_replace('~([a-z][a-z0-9+.\-]{0,20}://)[^\s/?#\'"<>]*@~i', '$1', $text);
+    }
+
+    /**
+     * Reduce every http(s) url found in a text to scheme, host, port and path:
+     * credentials (of a url of any scheme), query string and fragment are
+     * dropped, so a message that embeds a url cannot leak a token. Call it
+     * before truncating.
+     */
+    public function redactUrlsIn(string $text): string
+    {
+        return (string) preg_replace('~(https?://[^\s\'"<>)?#]+)[?#][^\s\'"<>)]*~i', '$1', $this->dropUrlCredentials($text));
+    }
+
+    /**
      * Replace card numbers, IBANs and JWTs found in free text by the mask.
      */
     public function scrub(string $text): string

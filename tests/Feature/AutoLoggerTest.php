@@ -134,6 +134,8 @@ it('logs the job lifecycle, except for internal jobs', function (string $class, 
     $job->shouldReceive('resolveName')->andReturn($class);
     $job->shouldReceive('attempts')->andReturn(1);
     $job->shouldReceive('getQueue')->andReturn('default');
+    $job->shouldReceive('hasFailed')->andReturn(false);
+    $job->shouldReceive('isDeleted')->andReturn(false);
 
     event(new JobProcessing('redis', $job));
     event(new JobProcessed('redis', $job));
@@ -159,7 +161,45 @@ it('logs the job lifecycle, except for internal jobs', function (string $class, 
     'agent job' => ['Skeylup\\OwlogsAgent\\Jobs\\ShipBufferedLogsJob', []],
 ])->skip(! class_exists(JobRetryRequested::class), 'no JobRetryRequested on this Laravel');
 
-it('logs committed and rolled back transactions', function (): void {
+it('logs job.exception as a warning while the job will be retried, as an error once final', function (string $kind, string $level): void {
+    autoLog(['job_failed' => true], [JobFailed::class, JobExceptionOccurred::class]);
+    $job = $kind === 'sync'
+        ? Mockery::mock(Illuminate\Queue\Jobs\SyncJob::class)
+        : Mockery::mock(Job::class);
+    $job->shouldReceive('resolveName')->andReturn('App\\Jobs\\SendInvoice');
+    $job->shouldReceive('attempts')->andReturn(1);
+    $job->shouldReceive('hasFailed')->andReturn($kind === 'failed');
+    $job->shouldReceive('isDeleted')->andReturn($kind === 'deleted');
+
+    event(new JobExceptionOccurred('redis', $job, new RuntimeException('boom https://user:pw@api.test/x?token=sekret')));
+    $rows = flushedRows('job.exception');
+
+    expect($rows)->toHaveCount(1)
+        ->and($rows[0]['message'])->toBe('job.exception: SendInvoice — boom https://api.test/x')
+        ->and(strtolower($rows[0]['level_name']))->toBe($level)
+        ->and(json_encode($rows))->not->toContain('sekret')->not->toContain('pw@');
+})->with([
+    'retried' => ['retried', 'warning'],
+    'final (failed)' => ['failed', 'error'],
+    'final (deleted)' => ['deleted', 'error'],
+    'sync' => ['sync', 'error'],
+]);
+
+it('keeps job.failed as an error and redacts urls in its message', function (): void {
+    autoLog(['job_failed' => true], [JobFailed::class, JobExceptionOccurred::class]);
+    $job = Mockery::mock(Job::class);
+    $job->shouldReceive('resolveName')->andReturn('App\\Jobs\\SendInvoice');
+    $job->shouldReceive('attempts')->andReturn(3);
+    $job->shouldReceive('getQueue')->andReturn('default');
+
+    event(new JobFailed('redis', $job, new RuntimeException('GET https://api.test/x?api_key=sekret failed')));
+    $rows = flushedRows('job.failed');
+
+    expect($rows[0]['message'])->toBe('job.failed: SendInvoice — GET https://api.test/x failed')
+        ->and(strtolower($rows[0]['level_name']))->toBe('error');
+});
+
+it('logs committed and rolled back transactions',function (): void {
     autoLog(['db_transaction' => true], [TransactionCommitted::class, TransactionRolledBack::class]);
 
     event(new TransactionCommitted(DB::connection()));
@@ -241,7 +281,53 @@ it('logs failed outgoing requests only', function (): void {
     ]);
 });
 
-it('logs a failed scheduled task', function (): void {
+it('logs http errors at the level of their status', function (int $status, string $level): void {
+    autoLog(['http_client' => true], [ResponseReceived::class, ConnectionFailed::class]);
+    Http::fake(['api.test/*' => Http::response('x', $status)]);
+
+    Http::get('https://api.test/a');
+    $rows = flushedRows('http.error');
+
+    expect($rows)->toHaveCount(1)
+        ->and(strtolower($rows[0]['level_name']))->toBe($level)
+        ->and(json_decode($rows[0]['context'], true)['status'])->toBe($status);
+})->with([
+    '404' => [404, 'error'],
+    '429' => [429, 'warning'],
+    '503' => [503, 'warning'],
+]);
+
+it('logs a connection failure as a warning with its redacted, shortened cause', function (): void {
+    autoLog(['http_client' => true], [ResponseReceived::class, ConnectionFailed::class]);
+    $request = new Illuminate\Http\Client\Request(new GuzzleHttp\Psr7\Request('GET', 'https://api.test/gone'));
+    $failed = (new ReflectionClass(ConnectionFailed::class))->newInstanceWithoutConstructor();
+    $failed->request = $request;
+    $failed->exception = new Illuminate\Http\Client\ConnectionException(
+        'cURL error 7: Failed to connect to api.test port 443 after 5 ms: Could not connect to server for https://bob:hunter2@api.test/gone?token=abc123 (see https://example.test/libcurl-errors.html)'
+    );
+    event($failed);
+    $rows = flushedRows('http.connection_failed');
+
+    expect($rows)->toHaveCount(1)
+        ->and($rows[0]['message'])->toBe('http.connection_failed: GET https://api.test/gone — cURL error 7: Failed to connect to api.test port 443 after 5 ms: Could not connect to server for https://api.test/gone')
+        ->and(strtolower($rows[0]['level_name']))->toBe('warning')
+        ->and(json_decode($rows[0]['context'], true)['error'])->toStartWith('cURL error 7')
+        ->and(json_encode($rows))->not->toContain('hunter2')->not->toContain('abc123')->not->toContain('(see');
+})->skip(! property_exists(ConnectionFailed::class, 'exception'), 'no exception on ConnectionFailed on this Laravel');
+
+it('keeps a connection failure without exception as a bare warning', function (): void {
+    autoLog(['http_client' => true], [ResponseReceived::class, ConnectionFailed::class]);
+    $failed = (new ReflectionClass(ConnectionFailed::class))->newInstanceWithoutConstructor();
+    $failed->request = new Illuminate\Http\Client\Request(new GuzzleHttp\Psr7\Request('GET', 'https://api.test/gone'));
+    event($failed);
+    $rows = flushedRows('http.connection_failed');
+
+    expect($rows[0]['message'])->toBe('http.connection_failed: GET https://api.test/gone')
+        ->and(strtolower($rows[0]['level_name']))->toBe('warning')
+        ->and(json_decode($rows[0]['context'], true))->not->toHaveKey('error');
+});
+
+it('logs a failed scheduled task',function (): void {
     autoLog(['schedule' => true], [ScheduledTaskFailed::class]);
     $task = Mockery::mock(ScheduleEvent::class);
     $task->command = 'reports:send';

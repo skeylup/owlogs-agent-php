@@ -131,6 +131,17 @@ it('masks the value of sensitive query parameters in a uri', function (): void {
     expect($redactor->redactUri('GET https://app.test/a'))->toBe('GET https://app.test/a');
 });
 
+it('keeps scheme, host, port and path of the urls found in a text', function (): void {
+    $redactor = new Redactor;
+
+    expect($redactor->redactUrlsIn('failed for https://u:p@app.test:8443/a/b?token=abc#x and "http://other.test/c?k=v"'))
+        ->toBe('failed for https://app.test:8443/a/b and "http://other.test/c"')
+        ->and($redactor->redactUrlsIn('at https://u:p@ss@app.test/a'))->toBe('at https://app.test/a')
+        ->and($redactor->redactUrlsIn('at https://u:pa)ss@app.test/a'))->toBe('at https://app.test/a')
+        ->and($redactor->redactUrlsIn('redis://user:pw@cache.test:6379 is down'))->toBe('redis://cache.test:6379 is down')
+        ->and($redactor->redactUrlsIn('no url here'))->toBe('no url here');
+});
+
 it('masks every key of the contract and keeps the others, and applies its value cases', function (): void {
     $path = __DIR__.'/../../../../crates/owlogs-protocol/contract/redaction.json';
     if (! is_file($path)) {

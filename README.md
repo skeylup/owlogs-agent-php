@@ -252,7 +252,7 @@ Most lifecycle events are captured automatically out of the box. Flip any switch
 | `OWLOGS_AUTO_JOB_DISPATCHED`  | `true`  | A job is queued |
 | `OWLOGS_AUTO_JOB_STARTED`     | `true`  | A worker picks up a job |
 | `OWLOGS_AUTO_JOB_COMPLETED`   | `true`  | A job completes successfully |
-| `OWLOGS_AUTO_JOB_FAILED`      | `true`  | A job fails (exception + attempt) |
+| `OWLOGS_AUTO_JOB_FAILED`      | `true`  | A job fails for good (`job.failed`, ERROR) and each exception of an attempt (`job.exception`: WARNING while the job will be retried, ERROR once it is final or on the sync queue). Urls in the exception message lose their credentials and query string |
 | `OWLOGS_AUTO_JOB_RETRYING`    | `true`  | A retry is requested |
 | `OWLOGS_AUTO_JOB_RELEASED_AFTER_EXCEPTION` | `true` | A job threw and was released for another attempt (`job.released_after_exception`, WARNING; only on Laravel versions that ship the event) |
 | `OWLOGS_AUTO_JOB_TIMED_OUT`   | `true`  | A job exceeded its timeout (`job.timed_out`, ERROR; only on Laravel versions that ship the event) |
@@ -269,7 +269,7 @@ Most lifecycle events are captured automatically out of the box. Flip any switch
 | `OWLOGS_AUTO_MIGRATION`       | `false` | Migration ran (opt-in — noisy on deploys) |
 | `OWLOGS_AUTO_DB_TRANSACTION`  | `false` | DB transaction committed / rolled back (opt-in — useful to debug silent rollbacks) |
 | `OWLOGS_AUTO_CACHE_HIT` / `OWLOGS_AUTO_CACHE_MISS` | `false` | Cache events (opt-in — very high volume) |
-| `OWLOGS_AUTO_HTTP_CLIENT`     | `true`  | Outgoing HTTP client errors (>= 4xx) |
+| `OWLOGS_AUTO_HTTP_CLIENT`     | `true`  | Outgoing HTTP client errors (>= 4xx). `http.error` is a WARNING for 429 and 5xx (temporary), an ERROR for the other 4xx. `http.connection_failed` is a WARNING with its cause (`http.connection_failed: GET <url> — <cause>`, `context.error`; urls in the cause keep scheme, host and path only; the cause needs a Laravel version that puts the exception on `ConnectionFailed`) |
 | `OWLOGS_AUTO_VALIDATION_FAILED` | `true` | Form validation failures (HTTP `ValidationException` and Livewire components) logged as `validation.failed: <METHOD> <path>` (WARNING) with `fields`, `error_count`, `errors`, `error_bag`, `source`. Never merged by dedup, so repeated invalid submits stay visible. `false` falls back to the plain `http.rejected` line |
 | `OWLOGS_AUTO_VALIDATION_MESSAGES` | `true` | Include up to 2 redacted messages (200 chars) per failing field in `validation.failed`; `false` sends the field names only |
 | `OWLOGS_AUTO_SCHEDULE`        | `false` | Scheduled task failed (opt-in) |

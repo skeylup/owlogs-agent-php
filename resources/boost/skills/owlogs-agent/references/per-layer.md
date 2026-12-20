@@ -113,7 +113,7 @@ abstract class BaseImporter
 
 ### Jobs
 
-The agent writes `job.dispatched`, `job.started`, `job.completed`, `job.failed`, `job.retrying` with the class, queue and attempt, linked to the trace that queued the job.
+The agent writes `job.dispatched`, `job.started`, `job.completed`, `job.failed`, `job.retrying` with the class, queue and attempt, linked to the trace that queued the job. `job.exception` (each attempt that threw) is a warning while the job will be retried; `job.failed` and a final `job.exception` are errors.
 
 - In `handle()`: the business result when the job produces one (counts, the external reference, a skip and its reason).
 - In `failed()`: no line repeating `job.failed`. A line only for what the app does about it (a refund, a customer notified), with its decision.

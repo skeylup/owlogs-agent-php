@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `redaction.key_patterns` now holds your extra patterns, added to the built-in list, and is empty by default. A published config that still lists the former eight defaults keeps working, they are redundant. Patterns are matched against the key with its separators removed (`credit_card` matches `creditCardNumber`). Because custom patterns are compared without separators, a short pattern such as `auth_` now matches `author`: keep custom patterns specific, they may hide more than before.
 - Keys holding non-ASCII characters are split like the Rust agent (Unicode letters and digits are word characters, anything else separates), and the detectors run on long strings through PCRE.
 
+- `job.exception` is a WARNING while the job will be retried and an ERROR once it is final (failed, deleted, or run on the sync queue). `http.error` is a WARNING for 429 and 5xx, `http.connection_failed` is always a WARNING. **If you alert on level ERROR, you no longer get these lines**: alert on `job.failed` (still an ERROR) or on the WARNING lines instead. While the circuit breaker is open (Owlogs unreachable), only rows from `transport.circuit.retain_min_level` up are kept (`error` by default): set `OWLOGS_CIRCUIT_RETAIN_MIN_LEVEL=warning` to keep these lines too.
+- `http.connection_failed` carries its cause: `http.connection_failed: GET <url> — <cause>`, and `context.error` (cURL trailer cut, 200 characters). The message prefix is unchanged. No cause on Laravel versions whose `ConnectionFailed` event has no exception.
+- The `user:password@` of an outgoing url is no longer logged by `http.error` and `http.connection_failed`.
+- The urls found in a cause, in `job.failed` and in `job.exception` messages keep their scheme, host and path only: credentials, query string and fragment are dropped (`Redactor::redactUrlsIn`).
+
 ### Fixed
 
 - `user_id` is filled from the user logged in when the record is written when the context does not hold it (an auth guard that runs after `AddLogContext`, as with GraphQL or Sanctum). Before, those rows carried the user in `extra.user` only and the viewer showed them as guests. The guard is still looked up at most once per record, and not at all when the context already holds the user's id and details.

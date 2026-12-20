@@ -16,7 +16,7 @@ Each request, job, command and scheduled task is timed, and `Measure` spans trav
 | `job_dispatched` | `OWLOGS_AUTO_JOB_DISPATCHED` | on | `job.dispatched: Class` (info) | Links the job to the trace that queued it. |
 | `job_started` | `OWLOGS_AUTO_JOB_STARTED` | on | `job.started: Class` (info) | |
 | `job_completed` | `OWLOGS_AUTO_JOB_COMPLETED` | on | `job.completed: Class` (info) | |
-| `job_failed` | `OWLOGS_AUTO_JOB_FAILED` | on | `job.failed: Class — message` (error) | With the exception. |
+| `job_failed` | `OWLOGS_AUTO_JOB_FAILED` | on | `job.failed: Class — message` (error), `job.exception: Class — message` | With the exception. `job.exception` is a warning while the job will be retried, an error once it is final or on the sync queue. |
 | `job_retrying` | `OWLOGS_AUTO_JOB_RETRYING` | on | `job.retrying: Class` (warning) | |
 | `job_released_after_exception` | `OWLOGS_AUTO_JOB_RELEASED_AFTER_EXCEPTION` | on | `job.released_after_exception: Class` (warning) | Recent Laravel versions only. |
 | `job_timed_out` | `OWLOGS_AUTO_JOB_TIMED_OUT` | on | `job.timed_out: Class` (error) | Recent Laravel versions only. |
@@ -34,7 +34,7 @@ Each request, job, command and scheduled task is timed, and `Measure` spans trav
 | `db_transaction` | `OWLOGS_AUTO_DB_TRANSACTION` | off | `db.transaction.committed` (debug), `db.transaction.rolled_back` (notice) | Very noisy; only to chase silent rollbacks. |
 | `cache_miss` | `OWLOGS_AUTO_CACHE_MISS` | off | `cache.miss: <key>` (debug) | Very noisy. |
 | `cache_hit` | `OWLOGS_AUTO_CACHE_HIT` | off | `cache.hit: <key>` (debug) | Very noisy. |
-| `http_client` | `OWLOGS_AUTO_HTTP_CLIENT` | on | `http.error: <status> <method> <url>`, `http.connection_failed` (error) | Laravel's `Http` facade only, failures only, with up to 500 characters of the response body. SDKs on their own Guzzle client are not seen. |
+| `http_client` | `OWLOGS_AUTO_HTTP_CLIENT` | on | `http.error: <status> <method> <url>`, `http.connection_failed: <METHOD> <url> — <cause>` | `http.error` is a warning for 429 and 5xx, an error for other 4xx; `http.connection_failed` is a warning. Laravel's `Http` facade only, failures only, with up to 500 characters of the response body. SDKs on their own Guzzle client are not seen. |
 | `http_response` | `OWLOGS_AUTO_HTTP_RESPONSE` | on | `http.response: <status> <METHOD> <path>` when the app answered at least `http_response_min_status` | Level from the status. |
 | `http_response_min_status` | `OWLOGS_AUTO_HTTP_RESPONSE_MIN_STATUS` | 400 | | 300 adds redirects. |
 | `middleware_rejection` | `OWLOGS_AUTO_MIDDLEWARE_REJECTION` | on | `http.rejected: <status> <METHOD> <path> — Exception` for 401, 403, 419 and `abort()` | Laravel does not report these. |

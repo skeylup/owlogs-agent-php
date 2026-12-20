@@ -30,6 +30,7 @@ use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Queue\Events\JobQueued;
 use Illuminate\Queue\Events\JobRetryRequested;
+use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Routing\Events\RouteMatched;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -169,7 +170,9 @@ class AutoLogger
                     return;
                 }
 
-                Log::channel('owlogs')?->error('job.failed: '.class_basename($jobClass).' — '.$event->exception->getMessage(), [
+                $message = app(Redactor::class)->redactUrlsIn($event->exception->getMessage());
+
+                Log::channel('owlogs')?->error('job.failed: '.class_basename($jobClass).' — '.$message, [
                     'job' => $jobClass,
                     'attempt' => $event->job->attempts(),
                     'queue' => $event->job->getQueue(),
@@ -185,7 +188,13 @@ class AutoLogger
                     return;
                 }
 
-                Log::channel('owlogs')?->error('job.exception: '.class_basename($jobClass).' — '.$event->exception->getMessage(), [
+                // The worker marks the job failed before raising this event, the
+                // sync queue raises it before failing the job: a job that is
+                // failed, deleted or sync is final, any other one will be retried.
+                $final = $event->job instanceof SyncJob || $event->job->hasFailed() || $event->job->isDeleted();
+                $message = app(Redactor::class)->redactUrlsIn($event->exception->getMessage());
+
+                Log::channel('owlogs')?->log($final ? 'error' : 'warning', 'job.exception: '.class_basename($jobClass).' — '.$message, [
                     'job' => $jobClass,
                     'attempt' => $event->job->attempts(),
                     'exception_class' => get_class($event->exception),
@@ -551,9 +560,12 @@ class AutoLogger
                 return;
             }
 
-            $url = app(Redactor::class)->redactUri((string) $event->request->url());
+            $url = $this->outgoingUrl((string) $event->request->url());
 
-            Log::channel('owlogs')?->error('http.error: '.$response->status().' '.$event->request->method().' '.Str::limit($url, 80), [
+            // 429 and 5xx are temporary: a warning. Other 4xx stay errors.
+            $level = $response->status() === 429 || $response->status() >= 500 ? 'warning' : 'error';
+
+            Log::channel('owlogs')?->log($level, 'http.error: '.$response->status().' '.$event->request->method().' '.Str::limit($url, 80), [
                 'url' => Str::limit($url, 200),
                 'status' => $response->status(),
                 'duration_ms' => $response->transferStats?->getTransferTime()
@@ -564,12 +576,33 @@ class AutoLogger
         });
 
         $this->listen(ConnectionFailed::class, function (ConnectionFailed $event): void {
-            $url = app(Redactor::class)->redactUri((string) $event->request->url());
+            $redactor = app(Redactor::class);
+            $url = $this->outgoingUrl((string) $event->request->url());
+            $message = 'http.connection_failed: '.$event->request->method().' '.Str::limit($url, 80);
+            $context = ['url' => Str::limit($url, 200)];
 
-            Log::channel('owlogs')?->error('http.connection_failed: '.$event->request->method().' '.Str::limit($url, 80), [
-                'url' => Str::limit($url, 200),
-            ]);
+            // Older Laravel versions have no exception on this event.
+            if (isset($event->exception)) {
+                // Redact the urls first, then cut the cURL trailer ("... (see <doc url>)").
+                $cause = $redactor->redactUrlsIn($event->exception->getMessage());
+                $cause = Str::limit(trim(Str::before($cause, ' (see ')), 200);
+
+                if ($cause !== '') {
+                    $message .= ' — '.$cause;
+                    $context['error'] = $cause;
+                }
+            }
+
+            Log::channel('owlogs')?->warning($message, $context);
         });
+    }
+
+    /** The url of an outgoing request, without credentials and with its sensitive parameters masked. */
+    private function outgoingUrl(string $url): string
+    {
+        $redactor = app(Redactor::class);
+
+        return $redactor->redactUri($redactor->dropUrlCredentials($url));
     }
 
     // ── Scheduler ────────────────────────────────────────────────────────
