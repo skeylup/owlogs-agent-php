@@ -223,6 +223,15 @@ WARNING instead of ERROR). It never touches logs already stored; the original
 level stays in `extra.owlogs_level` (`from`, `from_name`, `rule`). The first
 enabled rule, by id, wins.
 
+**Ignoring logs** (`action: "ignore"`): a matching log is dropped when it
+arrives, never stored and not recoverable; it takes no `new_level`, and needs
+`level` plus a `message_contains`, a status or a `job_class`. Ignore rules are
+applied before rewrite rules. `*` in `message_contains` stands for a part that
+changes (`route.matched: GET /w/*/logs`). The preview answers `would_drop`, and
+`hides_outage_alerts` when the rule would take the `http.…` lines outage alerts
+read. `list-level-rules-tool` gives each ignore rule's `dropped` (count, last
+time). Always preview, and ask the user before creating one.
+
 - `list-level-rules-tool` — the workspace's rules. Every member can read them.
 - `preview-level-rule-tool` — read-only: what a rule would match among the last
   24 hours (at most 5,000 rows): scanned and matched counts, counts by level,
